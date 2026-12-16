@@ -1,11 +1,11 @@
 
-#Dynamiq
+# Dynamiq
 
-##An interactive GUI workbench for visualizing escape-time fractals, dynamical systems, and complex function iteration.
+## An interactive GUI workbench for visualizing escape-time fractals, dynamical systems, and complex function iteration.
 
 Dynamiq provides a responsive graphical interface for iterating mathematical functions across the complex plane. Designed for both visual exploration and mathematical precision, it enables you to analyze convergence, divergence, and orbital behavior in real time.
 
-##Key Features
+## Key Features
 
 • Interactive Complex Plane: Pan, zoom, and explore regions of convergence and divergence in real time.
 • Custom Function Iteration: Define and iterate custom escape-time formulas (e.g., \(z_{n+1} = z_n^2 + c\)) with adjustable bailout thresholds and maximum iteration counts.
@@ -14,7 +14,7 @@ Dynamiq provides a responsive graphical interface for iterating mathematical fun
 • High-Resolution Export: Render and save crisp, high-DPI snapshots of your current viewport and parameter states.
 
 
-##Usage
+## Usage
 
 1. Select or Enter a Formula: Choose a built-in preset (such as the Mandelbrot or Julia sets) or input a custom iterative expression.
 2. Adjust Parameters: Tune the Max Iterations for finer boundary detail and modify the Bailout Radius to control divergence detection.
