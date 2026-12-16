@@ -28,8 +28,7 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: lts/*
-          # Uncomment once package-lock.json is committed:
-          # cache: 'npm'
+          cache: 'npm'
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
