@@ -1,8 +1,34 @@
 import type { CompiledFormula } from "./formula";
 import { buildPaletteLut, getPalette } from "./palettes";
-import type { ComplexPoint, OrbitResult, RenderParams } from "./types";
+import { PRESET_META, type ComplexPoint, type OrbitResult, type RenderParams, type ViewState } from "./types";
 
 const LN2 = Math.log(2);
+const LUT_SIZE = 1024;
+const SOLID_TILE = 8;
+
+export interface EscapeField {
+  width: number;
+  height: number;
+  maxIter: number;
+  view: ViewState;
+  flipIm: boolean;
+  iter: Int32Array;
+  mu: Float32Array;
+  trap: Float32Array;
+  // Encoded final sign: 1 when final Im >= 0, 0 when < 0 (used by XaoS binary decomposition)
+  sign: Uint8Array;
+}
+
+const lutCache = new Map<string, Uint8ClampedArray>();
+
+function getLut(id: RenderParams["palette"]): Uint8ClampedArray {
+  let cached = lutCache.get(id);
+  if (!cached) {
+    cached = buildPaletteLut(id, LUT_SIZE);
+    lutCache.set(id, cached);
+  }
+  return cached;
+}
 
 function stepBuiltin(
   preset: RenderParams["preset"],
@@ -22,82 +48,347 @@ function stepBuiltin(
     }
     case "tricorn":
       return [zr * zr - zi * zi + cr, -2 * zr * zi + ci];
+    case "multibrot3": {
+      const r2 = zr * zr;
+      const i2 = zi * zi;
+      return [zr * (r2 - 3 * i2) + cr, zi * (3 * r2 - i2) + ci];
+    }
     case "custom":
       return [zr * zr - zi * zi + cr, 2 * zr * zi + ci];
   }
 }
 
-export function renderFractalToImageData(
+export function renderEscapeField(
   width: number,
   height: number,
   params: RenderParams,
   compiledFormula: CompiledFormula | null,
-): ImageData {
+  enableSolidGuess = true,
+): EscapeField {
   const safeW = Math.max(1, Math.floor(width));
   const safeH = Math.max(1, Math.floor(height));
-  const data = new Uint8ClampedArray(safeW * safeH * 4);
-  const lut = buildPaletteLut(params.palette, 1024);
-  const lutLen = 1024;
-  const interior = getPalette(params.palette).interior;
+  const total = safeW * safeH;
+
+  const iterBuf = new Int32Array(total);
+  const muBuf = new Float32Array(total);
+  const trapBuf = new Float32Array(total);
+  const signBuf = new Uint8Array(total);
+  const computed = enableSolidGuess ? new Uint8Array(total) : null;
 
   const { centerRe, centerIm, scale } = params.view;
   const halfW = safeW * 0.5;
   const halfH = safeH * 0.5;
+  const ySign = params.flipIm ? 1 : -1;
   const maxIter = Math.max(1, Math.floor(params.maxIter));
   const bailout = Math.max(2, params.bailoutRadius);
   const bailoutSq = bailout * bailout;
-  const smooth = params.smooth;
-  const isJulia = params.preset === "julia";
-  const isCustom = params.preset === "custom" && compiledFormula !== null;
+  const preset = params.preset;
+  const isJulia = preset === "julia";
+  const isCustom = preset === "custom" && compiledFormula !== null;
   const juliaRe = params.juliaRe;
   const juliaIm = params.juliaIm;
+  const logDegree = Math.log(PRESET_META[preset].degree);
+  const logBailout = Math.log(bailout);
+
+  const samplePixel = (px: number, py: number): number => {
+    const idx = py * safeW + px;
+    if (computed && computed[idx] === 1) {
+      return iterBuf[idx];
+    }
+
+    const planeRe = centerRe + (px - halfW) * scale;
+    const planeIm = centerIm + ySign * (py - halfH) * scale;
+
+    let zr = isJulia ? planeRe : 0;
+    let zi = isJulia ? planeIm : 0;
+    const cr = isJulia ? juliaRe : planeRe;
+    const ci = isJulia ? juliaIm : planeIm;
+
+    let iter = 0;
+    let magSq = zr * zr + zi * zi;
+    let minTrapSq = Infinity;
+
+    if (preset === "mandelbrot" || preset === "julia") {
+      while (iter < maxIter && magSq <= bailoutSq) {
+        const nextRe = zr * zr - zi * zi + cr;
+        zi = 2 * zr * zi + ci;
+        zr = nextRe;
+        magSq = zr * zr + zi * zi;
+        if (magSq < minTrapSq) minTrapSq = magSq;
+        iter++;
+      }
+    } else if (preset === "burning_ship") {
+      while (iter < maxIter && magSq <= bailoutSq) {
+        const ax = zr < 0 ? -zr : zr;
+        const ay = zi < 0 ? -zi : zi;
+        zr = ax * ax - ay * ay + cr;
+        zi = 2 * ax * ay + ci;
+        magSq = zr * zr + zi * zi;
+        if (magSq < minTrapSq) minTrapSq = magSq;
+        iter++;
+      }
+    } else if (preset === "tricorn") {
+      while (iter < maxIter && magSq <= bailoutSq) {
+        const nextRe = zr * zr - zi * zi + cr;
+        zi = -2 * zr * zi + ci;
+        zr = nextRe;
+        magSq = zr * zr + zi * zi;
+        if (magSq < minTrapSq) minTrapSq = magSq;
+        iter++;
+      }
+    } else if (preset === "multibrot3") {
+      while (iter < maxIter && magSq <= bailoutSq) {
+        const r2 = zr * zr;
+        const i2 = zi * zi;
+        const nextRe = zr * (r2 - 3 * i2) + cr;
+        zi = zi * (3 * r2 - i2) + ci;
+        zr = nextRe;
+        magSq = zr * zr + zi * zi;
+        if (magSq < minTrapSq) minTrapSq = magSq;
+        iter++;
+      }
+    } else if (isCustom) {
+      while (iter < maxIter && Number.isFinite(magSq) && magSq <= bailoutSq) {
+        const [nextRe, nextIm] = compiledFormula.eval(zr, zi, cr, ci);
+        zr = nextRe;
+        zi = nextIm;
+        magSq = zr * zr + zi * zi;
+        if (magSq < minTrapSq) minTrapSq = magSq;
+        iter++;
+      }
+    }
+
+    iterBuf[idx] = iter;
+    trapBuf[idx] = Number.isFinite(minTrapSq) ? Math.sqrt(minTrapSq) : 0;
+    signBuf[idx] = zi >= 0 ? 1 : 0;
+
+    if (iter >= maxIter) {
+      muBuf[idx] = maxIter;
+    } else if (Number.isFinite(magSq) && magSq > 1) {
+      const logZn = Math.log(magSq) * 0.5;
+      const nu = Math.log(Math.max(1e-12, logZn / logBailout)) / logDegree;
+      muBuf[idx] = iter + 1 - nu;
+    } else {
+      muBuf[idx] = iter;
+    }
+
+    if (computed) computed[idx] = 1;
+    return iter;
+  };
+
+  // XaoS / Mariani-Silver inspired solid-guessing for interior regions of built-in sets.
+  // Checking every perimeter pixel of an 8x8 tile skips large solid interiors cleanly.
+  if (enableSolidGuess && !isCustom && safeW >= SOLID_TILE * 2 && safeH >= SOLID_TILE * 2) {
+    for (let ty = 0; ty < safeH; ty += SOLID_TILE) {
+      const yEnd = Math.min(safeH - 1, ty + SOLID_TILE - 1);
+      for (let tx = 0; tx < safeW; tx += SOLID_TILE) {
+        const xEnd = Math.min(safeW - 1, tx + SOLID_TILE - 1);
+        const wTile = xEnd - tx + 1;
+        const hTile = yEnd - ty + 1;
+
+        if (wTile <= 2 || hTile <= 2) {
+          for (let py = ty; py <= yEnd; py++) {
+            for (let px = tx; px <= xEnd; px++) samplePixel(px, py);
+          }
+          continue;
+        }
+
+        let allInterior = true;
+        for (let px = tx; px <= xEnd; px++) {
+          if (samplePixel(px, ty) < maxIter) allInterior = false;
+          if (samplePixel(px, yEnd) < maxIter) allInterior = false;
+        }
+        for (let py = ty + 1; py < yEnd; py++) {
+          if (samplePixel(tx, py) < maxIter) allInterior = false;
+          if (samplePixel(xEnd, py) < maxIter) allInterior = false;
+        }
+
+        if (allInterior) {
+          // Verify center cross before filling tile as solid interior so thin filaments stay intact
+          const midX = (tx + xEnd) >> 1;
+          const midY = (ty + yEnd) >> 1;
+          let crossInterior = true;
+          for (let px = tx + 1; px < xEnd; px++) {
+            if (samplePixel(px, midY) < maxIter) {
+              crossInterior = false;
+              break;
+            }
+          }
+          if (crossInterior) {
+            for (let py = ty + 1; py < yEnd; py++) {
+              if (samplePixel(midX, py) < maxIter) {
+                crossInterior = false;
+                break;
+              }
+            }
+          }
+          if (crossInterior) {
+            const centerTrap = trapBuf[midY * safeW + midX];
+            for (let py = ty + 1; py < yEnd; py++) {
+              let rowOff = py * safeW + tx + 1;
+              for (let px = tx + 1; px < xEnd; px++, rowOff++) {
+                if (computed && computed[rowOff] === 1) continue;
+                iterBuf[rowOff] = maxIter;
+                muBuf[rowOff] = maxIter;
+                trapBuf[rowOff] = centerTrap;
+                signBuf[rowOff] = 0;
+              }
+            }
+            continue;
+          }
+        }
+
+        for (let py = ty + 1; py < yEnd; py++) {
+          for (let px = tx + 1; px < xEnd; px++) samplePixel(px, py);
+        }
+      }
+    }
+  } else {
+    for (let py = 0; py < safeH; py++) {
+      for (let px = 0; px < safeW; px++) samplePixel(px, py);
+    }
+  }
+
+  return {
+    width: safeW,
+    height: safeH,
+    maxIter,
+    view: { ...params.view },
+    flipIm: params.flipIm,
+    iter: iterBuf,
+    mu: muBuf,
+    trap: trapBuf,
+    sign: signBuf,
+  };
+}
+
+export function colorizeEscapeField(
+  field: EscapeField,
+  paletteId: RenderParams["palette"],
+  outcolorMode: RenderParams["outcolorMode"],
+  colorPhase = 0,
+): ImageData {
+  const { width, height, maxIter, iter, mu, trap, sign } = field;
+  const total = width * height;
+  const data = new Uint8ClampedArray(total * 4);
+  const lut = getLut(paletteId);
+  const interior = getPalette(paletteId).interior;
+  const phase = ((colorPhase % 1) + 1) % 1;
 
   let offset = 0;
+  for (let i = 0; i < total; i++) {
+    const it = iter[i];
+    if (it >= maxIter) {
+      if (outcolorMode === "trap") {
+        // Reveal subtle internal orbit-trap contours inside bounded basins
+        const tVal = (Math.log1p(trap[i] * 8) * 0.45 + phase) % 1;
+        const idx = Math.floor(tVal * (LUT_SIZE - 1)) * 3;
+        data[offset] = Math.round(lut[idx] * 0.55);
+        data[offset + 1] = Math.round(lut[idx + 1] * 0.55);
+        data[offset + 2] = Math.round(lut[idx + 2] * 0.65);
+        data[offset + 3] = 255;
+      } else {
+        data[offset] = interior[0];
+        data[offset + 1] = interior[1];
+        data[offset + 2] = interior[2];
+        data[offset + 3] = 255;
+      }
+      offset += 4;
+      continue;
+    }
 
-  for (let py = 0; py < safeH; py++) {
-    const planeIm = centerIm - (py - halfH) * scale;
+    let val: number;
+    if (outcolorMode === "smooth") {
+      val = mu[i] * 0.032 + phase;
+    } else if (outcolorMode === "bands") {
+      val = it * 0.04 + phase;
+    } else if (outcolorMode === "binary") {
+      const base = (mu[i] * 0.025 + phase) % 1;
+      const idx = Math.floor(((base < 0 ? base + 1 : base)) * (LUT_SIZE - 1)) * 3;
+      const shade = sign[i] === 1 ? 1.0 : 0.42;
+      data[offset] = Math.round(lut[idx] * shade);
+      data[offset + 1] = Math.round(lut[idx + 1] * shade);
+      data[offset + 2] = Math.round(lut[idx + 2] * shade);
+      data[offset + 3] = 255;
+      offset += 4;
+      continue;
+    } else {
+      val = Math.log1p(trap[i] * 12) * 0.36 + mu[i] * 0.008 + phase;
+    }
 
-    for (let px = 0; px < safeW; px++) {
-      const planeRe = centerRe + (px - halfW) * scale;
+    const wrapped = ((val % 1) + 1) % 1;
+    const idx = Math.floor(wrapped * (LUT_SIZE - 1)) * 3;
+    data[offset] = lut[idx];
+    data[offset + 1] = lut[idx + 1];
+    data[offset + 2] = lut[idx + 2];
+    data[offset + 3] = 255;
+    offset += 4;
+  }
 
-      let zr = isJulia ? planeRe : 0;
-      let zi = isJulia ? planeIm : 0;
-      const cr = isJulia ? juliaRe : planeRe;
-      const ci = isJulia ? juliaIm : planeIm;
+  return new ImageData(data, width, height);
+}
 
+export function renderJuliaPreview(
+  size: number,
+  sourcePreset: RenderParams["preset"],
+  cRe: number,
+  cIm: number,
+  paletteId: RenderParams["palette"],
+  colorPhase: number,
+  flipIm: boolean,
+  maxIter = 96,
+): ImageData {
+  const data = new Uint8ClampedArray(size * size * 4);
+  const lut = getLut(paletteId);
+  const interior = getPalette(paletteId).interior;
+  const span = 3.2;
+  const scale = span / size;
+  const half = size * 0.5;
+  const ySign = flipIm ? 1 : -1;
+  const phase = ((colorPhase % 1) + 1) % 1;
+  const bailoutSq = 16;
+
+  let offset = 0;
+  for (let py = 0; py < size; py++) {
+    const startIm = ySign * (py - half) * scale;
+    for (let px = 0; px < size; px++) {
+      let zr = (px - half) * scale;
+      let zi = startIm;
       let iter = 0;
       let magSq = zr * zr + zi * zi;
 
-      if (params.preset === "mandelbrot" || params.preset === "julia") {
-        while (iter < maxIter && magSq <= bailoutSq) {
-          const nextRe = zr * zr - zi * zi + cr;
-          zi = 2 * zr * zi + ci;
-          zr = nextRe;
-          magSq = zr * zr + zi * zi;
-          iter++;
-        }
-      } else if (params.preset === "burning_ship") {
+      if (sourcePreset === "burning_ship") {
         while (iter < maxIter && magSq <= bailoutSq) {
           const ax = zr < 0 ? -zr : zr;
           const ay = zi < 0 ? -zi : zi;
-          zr = ax * ax - ay * ay + cr;
-          zi = 2 * ax * ay + ci;
+          zr = ax * ax - ay * ay + cRe;
+          zi = 2 * ax * ay + cIm;
           magSq = zr * zr + zi * zi;
           iter++;
         }
-      } else if (params.preset === "tricorn") {
+      } else if (sourcePreset === "tricorn") {
         while (iter < maxIter && magSq <= bailoutSq) {
-          const nextRe = zr * zr - zi * zi + cr;
-          zi = -2 * zr * zi + ci;
-          zr = nextRe;
+          const nr = zr * zr - zi * zi + cRe;
+          zi = -2 * zr * zi + cIm;
+          zr = nr;
           magSq = zr * zr + zi * zi;
           iter++;
         }
-      } else if (isCustom) {
-        while (iter < maxIter && Number.isFinite(magSq) && magSq <= bailoutSq) {
-          const [nextRe, nextIm] = compiledFormula.eval(zr, zi, cr, ci);
-          zr = nextRe;
-          zi = nextIm;
+      } else if (sourcePreset === "multibrot3") {
+        while (iter < maxIter && magSq <= bailoutSq) {
+          const r2 = zr * zr;
+          const i2 = zi * zi;
+          const nr = zr * (r2 - 3 * i2) + cRe;
+          zi = zi * (3 * r2 - i2) + cIm;
+          zr = nr;
+          magSq = zr * zr + zi * zi;
+          iter++;
+        }
+      } else {
+        while (iter < maxIter && magSq <= bailoutSq) {
+          const nr = zr * zr - zi * zi + cRe;
+          zi = 2 * zr * zi + cIm;
+          zr = nr;
           magSq = zr * zr + zi * zi;
           iter++;
         }
@@ -107,27 +398,79 @@ export function renderFractalToImageData(
         data[offset] = interior[0];
         data[offset + 1] = interior[1];
         data[offset + 2] = interior[2];
-        data[offset + 3] = 255;
       } else {
-        let mu = iter;
-        if (smooth && Number.isFinite(magSq) && magSq > 1) {
-          const logZn = Math.log(magSq) * 0.5;
-          const nu = Math.log(Math.max(1e-12, logZn / LN2)) / LN2;
-          mu = iter + 1 - nu;
-        }
-        const normalized = (((mu * 0.032) % 1) + 1) % 1;
-        const idx = Math.floor(normalized * (lutLen - 1)) * 3;
+        const logZn = Math.log(Math.max(magSq, 1.0001)) * 0.5;
+        const nu = Math.log(Math.max(1e-9, logZn / LN2)) / LN2;
+        const mu = iter + 1 - nu;
+        const t = (((mu * 0.04 + phase) % 1) + 1) % 1;
+        const idx = Math.floor(t * (LUT_SIZE - 1)) * 3;
         data[offset] = lut[idx];
         data[offset + 1] = lut[idx + 1];
         data[offset + 2] = lut[idx + 2];
-        data[offset + 3] = 255;
       }
-
+      data[offset + 3] = 255;
       offset += 4;
     }
   }
 
-  return new ImageData(data, safeW, safeH);
+  return new ImageData(data, size, size);
+}
+
+/**
+ * XaoS-style autopilot target picker: samples rings around the current viewport
+ * and chooses a point with high iteration variance (boundary filament) rather than empty space.
+ */
+export function findAutopilotTarget(field: EscapeField): ComplexPoint | null {
+  const { width, height, maxIter, iter, view, flipIm } = field;
+  if (width < 24 || height < 24) return null;
+
+  const ySign = flipIm ? 1 : -1;
+  const cx = width * 0.5;
+  const cy = height * 0.5;
+  let bestScore = -1;
+  let bestPt: ComplexPoint | null = null;
+
+  const radii = [0.16, 0.28, 0.38];
+  const angles = 16;
+
+  for (const rFrac of radii) {
+    const rx = width * rFrac;
+    const ry = height * rFrac;
+    for (let k = 0; k < angles; k++) {
+      const a = (k / angles) * Math.PI * 2;
+      const sx = Math.floor(cx + Math.cos(a) * rx);
+      const sy = Math.floor(cy + Math.sin(a) * ry);
+      if (sx < 3 || sy < 3 || sx >= width - 3 || sy >= height - 3) continue;
+
+      let minIt = maxIter;
+      let maxIt = 0;
+      let hasInterior = false;
+      let hasExterior = false;
+      for (let dy = -3; dy <= 3; dy += 2) {
+        for (let dx = -3; dx <= 3; dx += 2) {
+          const val = iter[(sy + dy) * width + (sx + dx)];
+          if (val < minIt) minIt = val;
+          if (val > maxIt) maxIt = val;
+          if (val >= maxIter) hasInterior = true;
+          else hasExterior = true;
+        }
+      }
+
+      // Strongly prefer boundary regions touching both the set interior and rich exterior detail
+      const variance = maxIt - minIt;
+      const boundaryBonus = hasInterior && hasExterior ? 180 : 0;
+      const score = variance + boundaryBonus - Math.abs(rFrac - 0.22) * 80;
+      if (score > bestScore && variance > 2) {
+        bestScore = score;
+        bestPt = {
+          re: view.centerRe + (sx - cx) * view.scale,
+          im: view.centerIm + ySign * (sy - cy) * view.scale,
+        };
+      }
+    }
+  }
+
+  return bestPt;
 }
 
 export function computeOrbitWeb(

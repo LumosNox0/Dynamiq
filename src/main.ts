@@ -1,12 +1,22 @@
 import { computeOrbit, fetchAppInfo } from "./bridge";
 import { compileFormula, type CompiledFormula } from "./formula";
-import { renderFractalToImageData } from "./fractal";
+import {
+  colorizeEscapeField,
+  findAutopilotTarget,
+  renderEscapeField,
+  renderJuliaPreview,
+  type EscapeField,
+} from "./fractal";
 import { PALETTES, paletteToCssGradient } from "./palettes";
 import "./styles.css";
 import {
+  BOOKMARKS,
   PRESET_META,
+  type Bookmark,
   type ComplexPoint,
+  type NavMode,
   type OrbitResult,
+  type OutcolorMode,
   type PaletteId,
   type PresetId,
   type RenderParams,
@@ -33,8 +43,28 @@ const backendBadge = el<HTMLSpanElement>("backend-badge");
 const viewCoords = el<HTMLDivElement>("view-coords");
 const panelToggle = el<HTMLButtonElement>("panel-toggle");
 
+const navPanBtn = el<HTMLButtonElement>("nav-pan");
+const navZoomBtn = el<HTMLButtonElement>("nav-zoom");
+const autopilotBtn = el<HTMLButtonElement>("autopilot-btn");
+const cycleBtn = el<HTMLButtonElement>("cycle-btn");
+
+const juliaPip = el<HTMLDivElement>("julia-pip");
+const juliaPipCanvas = el<HTMLCanvasElement>("julia-pip-canvas");
+const juliaPipCtx = juliaPipCanvas.getContext("2d")!;
+const juliaPipCoord = el<HTMLSpanElement>("julia-pip-coord");
+const juliaPipOpen = el<HTMLButtonElement>("julia-pip-open");
+const juliaPipToggle = el<HTMLInputElement>("julia-pip-toggle");
+
+const flipImToggle = el<HTMLInputElement>("flip-im-toggle");
+const cycleSpeedRange = el<HTMLInputElement>("cycle-speed-range");
+const cycleSpeedVal = el<HTMLSpanElement>("cycle-speed-val");
+const bookmarkGrid = el<HTMLDivElement>("bookmark-grid");
+
 const presetButtons = Array.from(
   document.querySelectorAll<HTMLButtonElement>("[data-preset]"),
+);
+const outcolorButtons = Array.from(
+  document.querySelectorAll<HTMLButtonElement>("[data-outcolor]"),
 );
 const customFormulaGroup = el<HTMLDivElement>("custom-formula-group");
 const formulaInput = el<HTMLInputElement>("formula-input");
@@ -52,7 +82,6 @@ const maxIterRange = el<HTMLInputElement>("max-iter-range");
 const maxIterNum = el<HTMLInputElement>("max-iter-num");
 const bailoutRange = el<HTMLInputElement>("bailout-range");
 const bailoutNum = el<HTMLInputElement>("bailout-num");
-const smoothToggle = el<HTMLInputElement>("smooth-toggle");
 const paletteList = el<HTMLDivElement>("palette-list");
 
 const orbitToggle = el<HTMLInputElement>("orbit-toggle");
@@ -81,7 +110,8 @@ const state: RenderParams = {
   juliaIm: 0.186,
   maxIter: 256,
   bailoutRadius: 4,
-  smooth: true,
+  outcolorMode: "smooth",
+  flipIm: false,
   palette: "cobalt",
   view: {
     centerRe: -0.5,
@@ -89,6 +119,23 @@ const state: RenderParams = {
     scale: baseScale,
   },
 };
+
+let navMode: NavMode = "pan";
+let cycling = false;
+let cycleSpeed = 0.12;
+let colorPhase = 0;
+
+let autopilotActive = false;
+let autopilotTarget: ComplexPoint | null = null;
+let autopilotDir = 1; // 1 = zoom in, -1 = zoom out when hitting f64 precision limit
+
+let zoomHoldDir = 0; // 1 = zoom in, -1 = zoom out in XaoS Zoom mode
+let cursorScreenX = 400;
+let cursorScreenY = 300;
+let cursorComplexPt: ComplexPoint = { re: -0.5, im: 0 };
+
+let juliaPipEnabled = false;
+let juliaPipTimer: number | null = null;
 
 let orbitEnabled = false;
 let pinnedPoint: ComplexPoint | null = null;
@@ -101,12 +148,20 @@ let dragMoved = false;
 let dragLastX = 0;
 let dragLastY = 0;
 
+let cachedField: EscapeField | null = null;
+let cachedDisplayView: ViewState | null = null;
 let renderTimer: number | null = null;
 let rafPending = false;
 let previewOnly = false;
+let animRaf: number | null = null;
+let lastAnimTime = 0;
 
 const offscreen = document.createElement("canvas");
 const offscreenCtx = offscreen.getContext("2d")!;
+
+function yAxisSign(): number {
+  return state.flipIm ? 1 : -1;
+}
 
 function formatComplex(re: number, im: number, digits = 6): string {
   const sign = im >= 0 ? "+" : "-";
@@ -123,20 +178,27 @@ function formatZoom(view: ViewState): string {
 function screenToComplex(x: number, y: number): ComplexPoint {
   return {
     re: state.view.centerRe + (x - viewportWidth * 0.5) * state.view.scale,
-    im: state.view.centerIm - (y - viewportHeight * 0.5) * state.view.scale,
+    im: state.view.centerIm + yAxisSign() * (y - viewportHeight * 0.5) * state.view.scale,
   };
 }
 
 function complexToScreen(pt: ComplexPoint): [number, number] {
   return [
     viewportWidth * 0.5 + (pt.re - state.view.centerRe) / state.view.scale,
-    viewportHeight * 0.5 - (pt.im - state.view.centerIm) / state.view.scale,
+    viewportHeight * 0.5 + yAxisSign() * (pt.im - state.view.centerIm) / state.view.scale,
   ];
 }
 
-function resetViewForPreset(preset: PresetId): void {
+function resetViewForPreset(preset: PresetId, syncFlip = true): void {
   const meta = PRESET_META[preset];
-  const aspectSpan = Math.max(meta.defaultSpan, (meta.defaultSpan * viewportWidth) / Math.max(viewportHeight, 1) * 0.72);
+  if (syncFlip) {
+    state.flipIm = meta.defaultFlipIm;
+    flipImToggle.checked = state.flipIm;
+  }
+  const aspectSpan = Math.max(
+    meta.defaultSpan,
+    ((meta.defaultSpan * viewportWidth) / Math.max(viewportHeight, 1)) * 0.72,
+  );
   baseScale = aspectSpan / Math.max(viewportWidth, 1);
   state.view = {
     centerRe: meta.defaultCenter.re,
@@ -150,10 +212,99 @@ function syncHud(): void {
   hudFormula.textContent =
     state.preset === "custom" ? state.formula : meta.formulaDisplay;
   zoomReadout.textContent = formatZoom(state.view);
-  viewCoords.textContent = `center (${state.view.centerRe.toFixed(5)}, ${state.view.centerIm.toFixed(5)})`;
+  const flipNote = state.flipIm ? " · −Im↑" : "";
+  viewCoords.textContent = `center (${state.view.centerRe.toFixed(5)}, ${state.view.centerIm.toFixed(5)})${flipNote}`;
 }
 
-function drawFractal(resolutionFactor: number): void {
+function updateJuliaPipVisibility(): void {
+  const supported = state.preset !== "julia" && state.preset !== "custom";
+  juliaPip.hidden = !(juliaPipEnabled && supported);
+  if (juliaPipEnabled && supported) {
+    drawJuliaPip();
+  }
+}
+
+function drawJuliaPip(): void {
+  if (juliaPip.hidden) return;
+  const img = renderJuliaPreview(
+    128,
+    state.preset,
+    cursorComplexPt.re,
+    cursorComplexPt.im,
+    state.palette,
+    colorPhase,
+    state.flipIm,
+    84,
+  );
+  juliaPipCtx.putImageData(img, 0, 0);
+  juliaPipCoord.textContent = formatComplex(cursorComplexPt.re, cursorComplexPt.im, 3);
+}
+
+function scheduleJuliaPip(): void {
+  if (juliaPip.hidden || juliaPipTimer !== null) return;
+  juliaPipTimer = window.setTimeout(() => {
+    juliaPipTimer = null;
+    drawJuliaPip();
+  }, 24);
+}
+
+/**
+ * XaoS-inspired instant frame reprojection: transforms the previous rendered buffer
+ * onto the main canvas immediately so zoom/pan motion has zero blank frames before refinement.
+ */
+function reprojectPreviousFrame(): void {
+  if (!cachedField || !cachedDisplayView || cachedField.flipIm !== state.flipIm) return;
+  const prev = cachedDisplayView;
+  const curr = state.view;
+  const ySign = yAxisSign();
+  const ratio = prev.scale / curr.scale;
+  if (!Number.isFinite(ratio) || ratio < 0.05 || ratio > 20) return;
+
+  const tlRe = prev.centerRe - viewportWidth * 0.5 * prev.scale;
+  const tlIm = prev.centerIm - ySign * viewportHeight * 0.5 * prev.scale;
+  const destX = viewportWidth * 0.5 + (tlRe - curr.centerRe) / curr.scale;
+  const destY = viewportHeight * 0.5 + ySign * (tlIm - curr.centerIm) / curr.scale;
+  const dprX = fractalCanvas.width / Math.max(viewportWidth, 1);
+  const dprY = fractalCanvas.height / Math.max(viewportHeight, 1);
+
+  fractalCtx.save();
+  fractalCtx.fillStyle = "#080c14";
+  fractalCtx.fillRect(0, 0, fractalCanvas.width, fractalCanvas.height);
+  fractalCtx.imageSmoothingEnabled = true;
+  fractalCtx.drawImage(
+    offscreen,
+    destX * dprX,
+    destY * dprY,
+    viewportWidth * ratio * dprX,
+    viewportHeight * ratio * dprY,
+  );
+  fractalCtx.restore();
+}
+
+function paintField(field: EscapeField): void {
+  const img = colorizeEscapeField(field, state.palette, state.outcolorMode, colorPhase);
+  if (offscreen.width !== field.width || offscreen.height !== field.height) {
+    offscreen.width = field.width;
+    offscreen.height = field.height;
+  }
+  offscreenCtx.putImageData(img, 0, 0);
+  fractalCtx.imageSmoothingEnabled = true;
+  fractalCtx.clearRect(0, 0, fractalCanvas.width, fractalCanvas.height);
+  fractalCtx.drawImage(offscreen, 0, 0, fractalCanvas.width, fractalCanvas.height);
+}
+
+function recolorOnly(): void {
+  if (!cachedField) {
+    scheduleRender(false);
+    return;
+  }
+  paintField(cachedField);
+  if (!juliaPip.hidden) {
+    drawJuliaPip();
+  }
+}
+
+function computeAndDraw(resolutionFactor: number): void {
   const w = Math.max(1, Math.floor(viewportWidth * resolutionFactor));
   const h = Math.max(1, Math.floor(viewportHeight * resolutionFactor));
   const scaledView: ViewState = {
@@ -162,26 +313,25 @@ function drawFractal(resolutionFactor: number): void {
     scale: state.view.scale / resolutionFactor,
   };
 
-  const img = renderFractalToImageData(
+  cachedField = renderEscapeField(
     w,
     h,
     { ...state, view: scaledView },
     compiledFormula,
+    true,
   );
-
-  if (offscreen.width !== w || offscreen.height !== h) {
-    offscreen.width = w;
-    offscreen.height = h;
+  cachedDisplayView = { ...state.view };
+  paintField(cachedField);
+  if (lastOrbitResult && orbitEnabled) {
+    drawOrbitOverlay(lastOrbitResult);
   }
-  offscreenCtx.putImageData(img, 0, 0);
-
-  fractalCtx.imageSmoothingEnabled = true;
-  fractalCtx.clearRect(0, 0, fractalCanvas.width, fractalCanvas.height);
-  fractalCtx.drawImage(offscreen, 0, 0, fractalCanvas.width, fractalCanvas.height);
 }
 
 function scheduleRender(interactive = false): void {
   syncHud();
+  if (interactive) {
+    reprojectPreviousFrame();
+  }
   if (renderTimer !== null) {
     window.clearTimeout(renderTimer);
     renderTimer = null;
@@ -193,11 +343,8 @@ function scheduleRender(interactive = false): void {
     window.requestAnimationFrame(() => {
       rafPending = false;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const factor = previewOnly ? 0.42 : Math.min(1, dpr);
-      drawFractal(factor);
-      if (lastOrbitResult && orbitEnabled) {
-        drawOrbitOverlay(lastOrbitResult);
-      }
+      const factor = previewOnly ? 0.36 : Math.min(1, dpr);
+      computeAndDraw(factor);
     });
   }
 
@@ -206,15 +353,18 @@ function scheduleRender(interactive = false): void {
       renderTimer = null;
       previewOnly = false;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      drawFractal(Math.min(1, dpr));
-      if (lastOrbitResult && orbitEnabled) {
-        drawOrbitOverlay(lastOrbitResult);
-      }
-    }, 110);
+      computeAndDraw(Math.min(1, dpr));
+    }, 115);
   }
 }
 
-function drawOrbitOverlay(orbit: OrbitResult | null, ctx = orbitCtx, width = viewportWidth, height = viewportHeight, scaleDpr = true): void {
+function drawOrbitOverlay(
+  orbit: OrbitResult | null,
+  ctx = orbitCtx,
+  width = viewportWidth,
+  height = viewportHeight,
+  scaleDpr = true,
+): void {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   ctx.save();
   if (scaleDpr) {
@@ -232,7 +382,6 @@ function drawOrbitOverlay(orbit: OrbitResult | null, ctx = orbitCtx, width = vie
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
 
-  // Subtle glow stroke
   ctx.beginPath();
   let started = false;
   for (let i = 0; i < pts.length; i++) {
@@ -255,7 +404,6 @@ function drawOrbitOverlay(orbit: OrbitResult | null, ctx = orbitCtx, width = vie
   ctx.lineWidth = 1.25;
   ctx.stroke();
 
-  // Intermediate nodes (capped for clarity)
   const nodeLimit = Math.min(pts.length, 48);
   for (let i = 1; i < nodeLimit; i++) {
     const p = pts[i];
@@ -268,7 +416,6 @@ function drawOrbitOverlay(orbit: OrbitResult | null, ctx = orbitCtx, width = vie
     ctx.fill();
   }
 
-  // Starting point highlight
   const [x0, y0] = complexToScreen(pts[0]);
   ctx.beginPath();
   ctx.arc(x0, y0, 5.5, 0, Math.PI * 2);
@@ -320,13 +467,107 @@ function clearOrbitDisplay(): void {
   }
 }
 
-function zoomAt(screenX: number, screenY: number, factor: number): void {
+function zoomAt(screenX: number, screenY: number, factor: number, interactive = true): void {
   const before = screenToComplex(screenX, screenY);
-  const nextScale = Math.max(1e-15, Math.min(0.2, state.view.scale * factor));
+  const nextScale = Math.max(1e-14, Math.min(0.2, state.view.scale * factor));
   state.view.scale = nextScale;
   state.view.centerRe = before.re - (screenX - viewportWidth * 0.5) * nextScale;
-  state.view.centerIm = before.im + (screenY - viewportHeight * 0.5) * nextScale;
-  scheduleRender(true);
+  state.view.centerIm = before.im - yAxisSign() * (screenY - viewportHeight * 0.5) * nextScale;
+  scheduleRender(interactive);
+}
+
+function ensureAnimationLoop(): void {
+  if (animRaf !== null) return;
+  if (!cycling && !autopilotActive && zoomHoldDir === 0) return;
+  lastAnimTime = performance.now();
+  animRaf = window.requestAnimationFrame(animationStep);
+}
+
+function animationStep(now: number): void {
+  animRaf = null;
+  const dt = Math.min(0.08, Math.max(0.001, (now - lastAnimTime) / 1000));
+  lastAnimTime = now;
+
+  let needsRender = false;
+  let needsRecolor = false;
+
+  if (cycling) {
+    colorPhase = (((colorPhase + cycleSpeed * dt) % 1) + 1) % 1;
+    needsRecolor = true;
+  }
+
+  if (zoomHoldDir !== 0) {
+    const rate = zoomHoldDir > 0 ? Math.exp(-1.15 * dt) : Math.exp(1.15 * dt);
+    const before = screenToComplex(cursorScreenX, cursorScreenY);
+    const nextScale = Math.max(1e-14, Math.min(0.2, state.view.scale * rate));
+    state.view.scale = nextScale;
+    state.view.centerRe = before.re - (cursorScreenX - viewportWidth * 0.5) * nextScale;
+    state.view.centerIm =
+      before.im - yAxisSign() * (cursorScreenY - viewportHeight * 0.5) * nextScale;
+    needsRender = true;
+  } else if (autopilotActive) {
+    if (state.view.scale <= 2e-13) autopilotDir = -1;
+    if (state.view.scale >= baseScale * 1.15) {
+      autopilotDir = 1;
+      autopilotTarget = null;
+    }
+
+    if (autopilotDir > 0 && cachedField) {
+      if (!autopilotTarget) {
+        autopilotTarget = findAutopilotTarget(cachedField);
+      }
+      if (autopilotTarget) {
+        // Check if target is near the edge or drifted off-screen; if so, pick a fresh filament
+        const [tx, ty] = complexToScreen(autopilotTarget);
+        if (tx < viewportWidth * 0.08 || tx > viewportWidth * 0.92 || ty < viewportHeight * 0.08 || ty > viewportHeight * 0.92) {
+          autopilotTarget = findAutopilotTarget(cachedField);
+        }
+      }
+      if (autopilotTarget) {
+        const pull = 1 - Math.exp(-1.4 * dt);
+        state.view.centerRe += (autopilotTarget.re - state.view.centerRe) * pull;
+        state.view.centerIm += (autopilotTarget.im - state.view.centerIm) * pull;
+      }
+    }
+
+    const factor = autopilotDir > 0 ? Math.exp(-0.55 * dt) : Math.exp(0.75 * dt);
+    state.view.scale = Math.max(1e-13, Math.min(baseScale * 1.2, state.view.scale * factor));
+    needsRender = true;
+  }
+
+  if (needsRender) {
+    syncHud();
+    computeAndDraw(0.45);
+  } else if (needsRecolor) {
+    recolorOnly();
+  }
+
+  ensureAnimationLoop();
+}
+
+function setAutopilot(active: boolean): void {
+  autopilotActive = active;
+  autopilotTarget = null;
+  if (active) autopilotDir = 1;
+  autopilotBtn.classList.toggle("active", active);
+  if (active) {
+    ensureAnimationLoop();
+  } else {
+    scheduleRender(false);
+  }
+}
+
+function setCycling(active: boolean): void {
+  cycling = active;
+  cycleBtn.classList.toggle("active", active);
+  if (active) ensureAnimationLoop();
+}
+
+function setNavMode(mode: NavMode): void {
+  navMode = mode;
+  navPanBtn.classList.toggle("active", mode === "pan");
+  navZoomBtn.classList.toggle("active", mode === "zoom");
+  viewport.classList.toggle("zoom-mode", mode === "zoom");
 }
 
 function resizeCanvases(): void {
@@ -350,17 +591,99 @@ function resizeCanvases(): void {
   scheduleRender(false);
 }
 
-function setPreset(preset: PresetId): void {
+function setPreset(preset: PresetId, reset = true): void {
   state.preset = preset;
   for (const btn of presetButtons) {
     btn.classList.toggle("active", btn.dataset.preset === preset);
   }
   customFormulaGroup.hidden = preset !== "custom";
   juliaGroup.hidden = preset !== "julia";
-  resetViewForPreset(preset);
+  if (reset) {
+    resetViewForPreset(preset, true);
+  }
+  updateJuliaPipVisibility();
   scheduleRender(false);
   if (orbitEnabled && (pinnedPoint ?? lastOrbitPoint)) {
     void updateOrbitAt((pinnedPoint ?? lastOrbitPoint)!);
+  }
+}
+
+function setPalette(id: PaletteId): void {
+  state.palette = id;
+  for (const node of paletteList.querySelectorAll<HTMLButtonElement>(".palette-option")) {
+    const active = node.dataset.palette === state.palette;
+    node.classList.toggle("active", active);
+    node.setAttribute("aria-checked", String(active));
+  }
+  recolorOnly();
+}
+
+function setOutcolorMode(mode: OutcolorMode): void {
+  state.outcolorMode = mode;
+  for (const btn of outcolorButtons) {
+    btn.classList.toggle("active", btn.dataset.outcolor === mode);
+  }
+  recolorOnly();
+}
+
+function applyBookmark(bm: Bookmark): void {
+  setAutopilot(false);
+  state.preset = bm.preset;
+  for (const btn of presetButtons) {
+    btn.classList.toggle("active", btn.dataset.preset === bm.preset);
+  }
+  customFormulaGroup.hidden = bm.preset !== "custom";
+  juliaGroup.hidden = bm.preset !== "julia";
+
+  if (bm.juliaRe !== undefined && bm.juliaIm !== undefined) {
+    state.juliaRe = bm.juliaRe;
+    state.juliaIm = bm.juliaIm;
+    juliaReInput.value = String(bm.juliaRe);
+    juliaImInput.value = String(bm.juliaIm);
+  }
+  state.flipIm = bm.flipIm ?? PRESET_META[bm.preset].defaultFlipIm;
+  flipImToggle.checked = state.flipIm;
+
+  if (bm.maxIter !== undefined) {
+    state.maxIter = bm.maxIter;
+    maxIterNum.value = String(bm.maxIter);
+    maxIterRange.value = String(Math.min(1024, bm.maxIter));
+  }
+  if (bm.palette) {
+    state.palette = bm.palette;
+    for (const node of paletteList.querySelectorAll<HTMLButtonElement>(".palette-option")) {
+      const active = node.dataset.palette === state.palette;
+      node.classList.toggle("active", active);
+      node.setAttribute("aria-checked", String(active));
+    }
+  }
+
+  const meta = PRESET_META[bm.preset];
+  baseScale =
+    Math.max(
+      meta.defaultSpan,
+      ((meta.defaultSpan * viewportWidth) / Math.max(viewportHeight, 1)) * 0.72,
+    ) / Math.max(viewportWidth, 1);
+
+  state.view = {
+    centerRe: bm.centerRe,
+    centerIm: bm.centerIm,
+    scale: bm.span / Math.max(viewportWidth, 1),
+  };
+
+  updateJuliaPipVisibility();
+  scheduleRender(false);
+}
+
+function buildBookmarks(): void {
+  bookmarkGrid.innerHTML = "";
+  for (const bm of BOOKMARKS) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "chip chip-bookmark";
+    btn.textContent = bm.label;
+    btn.addEventListener("click", () => applyBookmark(bm));
+    bookmarkGrid.append(btn);
   }
 }
 
@@ -383,15 +706,7 @@ function buildPaletteControls(): void {
     label.textContent = pal.name;
 
     btn.append(swatch, label);
-    btn.addEventListener("click", () => {
-      state.palette = pal.id as PaletteId;
-      for (const node of paletteList.querySelectorAll<HTMLButtonElement>(".palette-option")) {
-        const active = node.dataset.palette === state.palette;
-        node.classList.toggle("active", active);
-        node.setAttribute("aria-checked", String(active));
-      }
-      scheduleRender(false);
-    });
+    btn.addEventListener("click", () => setPalette(pal.id));
     paletteList.append(btn);
   }
 }
@@ -402,7 +717,7 @@ function exportHighDpiPng(): void {
   const exportH = Math.floor((exportW * viewportHeight) / Math.max(viewportWidth, 1));
   const exportScale = state.view.scale * (viewportWidth / exportW);
 
-  const img = renderFractalToImageData(
+  const exportField = renderEscapeField(
     exportW,
     exportH,
     {
@@ -414,7 +729,9 @@ function exportHighDpiPng(): void {
       },
     },
     compiledFormula,
+    true,
   );
+  const img = colorizeEscapeField(exportField, state.palette, state.outcolorMode, colorPhase);
 
   const exportCanvas = document.createElement("canvas");
   exportCanvas.width = exportW;
@@ -452,11 +769,50 @@ function applyCustomFormula(): void {
   }
 }
 
+function openJuliaAtCursor(): void {
+  state.juliaRe = Number(cursorComplexPt.re.toFixed(6));
+  state.juliaIm = Number(cursorComplexPt.im.toFixed(6));
+  juliaReInput.value = String(state.juliaRe);
+  juliaImInput.value = String(state.juliaIm);
+  setPreset("julia", true);
+}
+
 function wireEvents(): void {
+  navPanBtn.addEventListener("click", () => setNavMode("pan"));
+  navZoomBtn.addEventListener("click", () => setNavMode("zoom"));
+  autopilotBtn.addEventListener("click", () => setAutopilot(!autopilotActive));
+  cycleBtn.addEventListener("click", () => setCycling(!cycling));
+
+  cycleSpeedRange.addEventListener("input", () => {
+    cycleSpeed = Number(cycleSpeedRange.value);
+    cycleSpeedVal.textContent = `${cycleSpeed.toFixed(2)}×`;
+  });
+
+  flipImToggle.addEventListener("change", () => {
+    state.flipIm = flipImToggle.checked;
+    cachedField = null;
+    cachedDisplayView = null;
+    scheduleRender(false);
+    if (!juliaPip.hidden) drawJuliaPip();
+  });
+
+  juliaPipToggle.addEventListener("change", () => {
+    juliaPipEnabled = juliaPipToggle.checked;
+    updateJuliaPipVisibility();
+  });
+  juliaPipCanvas.addEventListener("click", openJuliaAtCursor);
+  juliaPipOpen.addEventListener("click", openJuliaAtCursor);
+
   for (const btn of presetButtons) {
     btn.addEventListener("click", () => {
-      const preset = btn.dataset.preset as PresetId;
-      setPreset(preset);
+      setAutopilot(false);
+      setPreset(btn.dataset.preset as PresetId, true);
+    });
+  }
+
+  for (const btn of outcolorButtons) {
+    btn.addEventListener("click", () => {
+      setOutcolorMode(btn.dataset.outcolor as OutcolorMode);
     });
   }
 
@@ -514,11 +870,6 @@ function wireEvents(): void {
   bailoutRange.addEventListener("input", () => syncBailout(Number(bailoutRange.value)));
   bailoutNum.addEventListener("change", () => syncBailout(Number(bailoutNum.value)));
 
-  smoothToggle.addEventListener("change", () => {
-    state.smooth = smoothToggle.checked;
-    scheduleRender(false);
-  });
-
   orbitToggle.addEventListener("change", () => {
     orbitEnabled = orbitToggle.checked;
     viewport.classList.toggle("orbit-mode", orbitEnabled);
@@ -548,12 +899,34 @@ function wireEvents(): void {
   zoomInBtn.addEventListener("click", () => zoomAt(viewportWidth * 0.5, viewportHeight * 0.5, 0.5));
   zoomOutBtn.addEventListener("click", () => zoomAt(viewportWidth * 0.5, viewportHeight * 0.5, 2));
   resetViewBtn.addEventListener("click", () => {
-    resetViewForPreset(state.preset);
+    setAutopilot(false);
+    resetViewForPreset(state.preset, true);
     scheduleRender(false);
   });
   exportPngBtn.addEventListener("click", exportHighDpiPng);
 
+  viewport.addEventListener("contextmenu", (e) => {
+    if (navMode === "zoom") e.preventDefault();
+  });
+
   viewport.addEventListener("pointerdown", (e) => {
+    if ((e.target as HTMLElement).closest(".hud-controls, .julia-pip, .panel-toggle")) return;
+    const rect = viewport.getBoundingClientRect();
+    cursorScreenX = e.clientX - rect.left;
+    cursorScreenY = e.clientY - rect.top;
+    cursorComplexPt = screenToComplex(cursorScreenX, cursorScreenY);
+
+    if (autopilotActive) setAutopilot(false);
+
+    if (navMode === "zoom" && !orbitEnabled) {
+      if (e.button === 0) zoomHoldDir = 1;
+      else if (e.button === 2) zoomHoldDir = -1;
+      else return;
+      viewport.setPointerCapture(e.pointerId);
+      ensureAnimationLoop();
+      return;
+    }
+
     if (e.button !== 0) return;
     isDragging = true;
     dragMoved = false;
@@ -565,9 +938,10 @@ function wireEvents(): void {
 
   viewport.addEventListener("pointermove", (e) => {
     const rect = viewport.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-    const pt = screenToComplex(x, y);
+    cursorScreenX = e.clientX - rect.left;
+    cursorScreenY = e.clientY - rect.top;
+    const pt = screenToComplex(cursorScreenX, cursorScreenY);
+    cursorComplexPt = pt;
     cursorCoord.textContent = formatComplex(pt.re, pt.im);
 
     if (isDragging) {
@@ -577,17 +951,28 @@ function wireEvents(): void {
       dragLastX = e.clientX;
       dragLastY = e.clientY;
       state.view.centerRe -= dx * state.view.scale;
-      state.view.centerIm += dy * state.view.scale;
+      state.view.centerIm -= yAxisSign() * dy * state.view.scale;
       scheduleRender(true);
       return;
     }
+
+    scheduleJuliaPip();
 
     if (orbitEnabled && !pinnedPoint) {
       void updateOrbitAt(pt);
     }
   });
 
-  const endDrag = (e: PointerEvent) => {
+  const endPointer = (e: PointerEvent) => {
+    if (zoomHoldDir !== 0) {
+      zoomHoldDir = 0;
+      if (viewport.hasPointerCapture(e.pointerId)) {
+        viewport.releasePointerCapture(e.pointerId);
+      }
+      scheduleRender(false);
+      return;
+    }
+
     if (!isDragging) return;
     isDragging = false;
     viewport.classList.remove("dragging");
@@ -610,11 +995,11 @@ function wireEvents(): void {
     }
   };
 
-  viewport.addEventListener("pointerup", endDrag);
-  viewport.addEventListener("pointercancel", endDrag);
+  viewport.addEventListener("pointerup", endPointer);
+  viewport.addEventListener("pointercancel", endPointer);
 
   viewport.addEventListener("dblclick", (e) => {
-    if (orbitEnabled) return;
+    if (orbitEnabled || navMode === "zoom") return;
     const rect = viewport.getBoundingClientRect();
     zoomAt(e.clientX - rect.left, e.clientY - rect.top, 0.5);
   });
@@ -623,6 +1008,7 @@ function wireEvents(): void {
     "wheel",
     (e) => {
       e.preventDefault();
+      if (autopilotActive) setAutopilot(false);
       const rect = viewport.getBoundingClientRect();
       const factor = Math.exp(e.deltaY * 0.0014);
       zoomAt(e.clientX - rect.left, e.clientY - rect.top, factor);
@@ -633,20 +1019,42 @@ function wireEvents(): void {
   window.addEventListener("keydown", (e) => {
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA") return;
-    if (e.key === "r" || e.key === "R") {
-      resetViewForPreset(state.preset);
+    const k = e.key.toLowerCase();
+    if (k === "r") {
+      setAutopilot(false);
+      resetViewForPreset(state.preset, true);
       scheduleRender(false);
-    } else if (e.key === "o" || e.key === "O") {
+    } else if (k === "o") {
       orbitToggle.checked = !orbitToggle.checked;
       orbitToggle.dispatchEvent(new Event("change"));
+    } else if (k === "c") {
+      setCycling(!cycling);
+    } else if (k === "a") {
+      setAutopilot(!autopilotActive);
+    } else if (k === "j") {
+      juliaPipToggle.checked = !juliaPipToggle.checked;
+      juliaPipEnabled = juliaPipToggle.checked;
+      updateJuliaPipVisibility();
+    } else if (k === "f") {
+      flipImToggle.checked = !flipImToggle.checked;
+      state.flipIm = flipImToggle.checked;
+      cachedField = null;
+      cachedDisplayView = null;
+      scheduleRender(false);
+      if (!juliaPip.hidden) drawJuliaPip();
+    } else if (k === "h") {
+      panelToggle.click();
     } else if (e.key === "+" || e.key === "=") {
       zoomAt(viewportWidth * 0.5, viewportHeight * 0.5, 0.5);
     } else if (e.key === "-") {
       zoomAt(viewportWidth * 0.5, viewportHeight * 0.5, 2);
-    } else if (e.key === "Escape" && pinnedPoint) {
-      pinnedPoint = null;
-      clearOrbitBtn.hidden = true;
-      clearOrbitDisplay();
+    } else if (e.key === "Escape") {
+      if (autopilotActive) setAutopilot(false);
+      if (pinnedPoint) {
+        pinnedPoint = null;
+        clearOrbitBtn.hidden = true;
+        clearOrbitDisplay();
+      }
     }
   });
 
@@ -655,13 +1063,14 @@ function wireEvents(): void {
 }
 
 async function init(): Promise<void> {
+  buildBookmarks();
   buildPaletteControls();
   wireEvents();
 
   const rect = viewport.getBoundingClientRect();
   viewportWidth = Math.max(1, Math.floor(rect.width));
   viewportHeight = Math.max(1, Math.floor(rect.height));
-  resetViewForPreset(state.preset);
+  resetViewForPreset(state.preset, true);
   resizeCanvases();
 
   const info = await fetchAppInfo();

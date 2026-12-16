@@ -54,6 +54,14 @@ fn step_preset(preset: &str, z: ComplexPoint, c: ComplexPoint) -> Result<Complex
             re: z.re * z.re - z.im * z.im + c.re,
             im: -2.0 * z.re * z.im + c.im,
         }),
+        "multibrot3" => {
+            let r2 = z.re * z.re;
+            let i2 = z.im * z.im;
+            Ok(ComplexPoint {
+                re: z.re * (r2 - 3.0 * i2) + c.re,
+                im: z.im * (3.0 * r2 - i2) + c.im,
+            })
+        }
         other => Err(format!("Unsupported preset for native orbit computation: {other}")),
     }
 }
@@ -179,5 +187,23 @@ mod tests {
         assert_eq!(res.points[1], ComplexPoint { re: -1.0, im: 0.0 });
         assert_eq!(res.points[2], ComplexPoint { re: 0.0, im: 0.0 });
         assert_eq!(res.points[3], ComplexPoint { re: -1.0, im: 0.0 });
+    }
+
+    #[test]
+    fn multibrot3_step_matches_cube_plus_c() {
+        let res = compute_orbit(OrbitRequest {
+            preset: "multibrot3".to_string(),
+            z0_re: 0.0,
+            z0_im: 0.0,
+            c_re: 0.0,
+            c_im: 1.0,
+            max_iter: 3,
+            bailout_radius: 4.0,
+        })
+        .expect("orbit should succeed");
+
+        assert!(!res.escaped);
+        assert_eq!(res.points[1], ComplexPoint { re: 0.0, im: 1.0 });
+        assert_eq!(res.points[2], ComplexPoint { re: 0.0, im: 0.0 });
     }
 }

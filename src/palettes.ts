@@ -29,6 +29,20 @@ export const PALETTES: PaletteDef[] = [
     ],
   },
   {
+    id: "xaos",
+    name: "XaoS Spectrum",
+    interior: [4, 6, 12],
+    stops: [
+      { t: 0.0, r: 10, g: 18, b: 72 },
+      { t: 0.16, r: 24, g: 122, b: 235 },
+      { t: 0.34, r: 44, g: 228, b: 212 },
+      { t: 0.52, r: 246, g: 246, b: 122 },
+      { t: 0.68, r: 242, g: 128, b: 38 },
+      { t: 0.84, r: 186, g: 36, b: 118 },
+      { t: 1.0, r: 10, g: 18, b: 72 },
+    ],
+  },
+  {
     id: "ember",
     name: "Solar Ember",
     interior: [10, 6, 8],
@@ -101,7 +115,6 @@ export function buildPaletteLut(id: PaletteId, size = 1024): Uint8ClampedArray {
     }
     const span = right.t - left.t || 1;
     const f = (t - left.t) / span;
-    // Cosine interpolation gives smoother tonal transitions than linear ramps
     const mu = (1 - Math.cos(f * Math.PI)) * 0.5;
     lut[i * 3] = Math.round(left.r + (right.r - left.r) * mu);
     lut[i * 3 + 1] = Math.round(left.g + (right.g - left.g) * mu);

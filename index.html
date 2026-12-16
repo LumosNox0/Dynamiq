@@ -11,10 +11,28 @@
         <canvas id="fractal-canvas"></canvas>
         <canvas id="orbit-canvas"></canvas>
 
-        <div class="hud-brand" aria-hidden="true">
-          <span class="brand-mark"></span>
-          <span class="brand-name">Dynamiq</span>
-          <span class="brand-formula" id="hud-formula">z² + c</span>
+        <div class="hud-top-left">
+          <div class="hud-brand" aria-hidden="true">
+            <span class="brand-mark"></span>
+            <span class="brand-name">Dynamiq</span>
+            <span class="brand-formula" id="hud-formula">z² + c</span>
+          </div>
+
+          <div class="hud-controls" role="toolbar" aria-label="Navigation mode">
+            <button type="button" class="hud-btn active" id="nav-pan" title="Drag to pan, scroll to zoom">Pan</button>
+            <button type="button" class="hud-btn" id="nav-zoom" title="XaoS glide: hold left-click to zoom in, right-click to zoom out">XaoS Zoom</button>
+            <span class="hud-sep"></span>
+            <button type="button" class="hud-btn" id="autopilot-btn" title="Toggle XaoS autopilot boundary glide (A)">Autopilot</button>
+            <button type="button" class="hud-btn" id="cycle-btn" title="Toggle palette cycling (C)">Cycle</button>
+          </div>
+        </div>
+
+        <div class="julia-pip" id="julia-pip" hidden>
+          <canvas id="julia-pip-canvas" width="128" height="128"></canvas>
+          <div class="julia-pip-bar">
+            <span id="julia-pip-coord">0.00 + 0.00i</span>
+            <button type="button" id="julia-pip-open" title="Jump into this Julia set">Open</button>
+          </div>
         </div>
 
         <div class="hud-status" id="hud-status">
@@ -39,7 +57,7 @@
           id="panel-toggle"
           aria-expanded="true"
           aria-controls="inspector"
-          title="Toggle inspector panel"
+          title="Toggle inspector panel (H)"
         >
           Controls
         </button>
@@ -55,7 +73,8 @@
             <button type="button" class="chip" data-preset="julia">Julia</button>
             <button type="button" class="chip" data-preset="burning_ship">Burning Ship</button>
             <button type="button" class="chip" data-preset="tricorn">Tricorn</button>
-            <button type="button" class="chip chip-wide" data-preset="custom">Custom Expression</button>
+            <button type="button" class="chip" data-preset="multibrot3">Multibrot z³</button>
+            <button type="button" class="chip" data-preset="custom">Custom</button>
           </div>
 
           <div class="field-group" id="custom-formula-group" hidden>
@@ -101,6 +120,33 @@
 
         <section class="panel-section">
           <div class="section-head">
+            <h2>XaoS Exploration</h2>
+          </div>
+
+          <label class="switch-row" title="Invert vertical imaginary axis (default ON for upright Burning Ship)">
+            <span>Flip Im Axis <kbd>F</kbd></span>
+            <input id="flip-im-toggle" type="checkbox" />
+          </label>
+
+          <label class="switch-row" title="Preview live Julia set at cursor position">
+            <span>Julia Preview PiP <kbd>J</kbd></span>
+            <input id="julia-pip-toggle" type="checkbox" />
+          </label>
+
+          <div class="field-group">
+            <div class="field-label-row">
+              <label for="cycle-speed-range">Color Cycle Speed</label>
+              <span class="mini-val" id="cycle-speed-val">0.12×</span>
+            </div>
+            <input id="cycle-speed-range" type="range" min="-0.8" max="0.8" step="0.02" value="0.12" />
+          </div>
+
+          <div class="sub-label">Landmarks</div>
+          <div class="preset-grid" id="bookmark-grid"></div>
+        </section>
+
+        <section class="panel-section">
+          <div class="section-head">
             <h2>Iteration Parameters</h2>
           </div>
 
@@ -119,16 +165,17 @@
             </div>
             <input id="bailout-range" type="range" min="2" max="50" step="0.5" value="4" />
           </div>
-
-          <label class="switch-row">
-            <span>Smooth Coloring</span>
-            <input id="smooth-toggle" type="checkbox" checked />
-          </label>
         </section>
 
         <section class="panel-section">
           <div class="section-head">
             <h2>Color Mapping</h2>
+          </div>
+          <div class="mode-grid" role="group" aria-label="Outcoloring mode">
+            <button type="button" class="mini-chip active" data-outcolor="smooth">Smooth</button>
+            <button type="button" class="mini-chip" data-outcolor="bands">Bands</button>
+            <button type="button" class="mini-chip" data-outcolor="binary">Binary</button>
+            <button type="button" class="mini-chip" data-outcolor="trap">Orbit Trap</button>
           </div>
           <div class="palette-list" id="palette-list" role="radiogroup" aria-label="Color palette"></div>
         </section>
@@ -139,7 +186,7 @@
             <button type="button" class="link-btn" id="clear-orbit" hidden>Unpin</button>
           </div>
           <label class="switch-row">
-            <span>Orbit Overlay</span>
+            <span>Orbit Overlay <kbd>O</kbd></span>
             <input id="orbit-toggle" type="checkbox" />
           </label>
           <p class="hint" id="orbit-hint">
