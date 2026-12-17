@@ -42,7 +42,22 @@ const cursorCoord = el<HTMLSpanElement>("cursor-coord");
 const zoomReadout = el<HTMLSpanElement>("zoom-readout");
 const backendBadge = el<HTMLSpanElement>("backend-badge");
 const viewCoords = el<HTMLDivElement>("view-coords");
+const helpBtn = el<HTMLButtonElement>("help-btn");
+const fullscreenBtn = el<HTMLButtonElement>("fullscreen-btn");
 const panelToggle = el<HTMLButtonElement>("panel-toggle");
+const formulaHelpLink = el<HTMLButtonElement>("formula-help-link");
+
+const helpDialog = el<HTMLDialogElement>("help-dialog");
+const helpClose = el<HTMLButtonElement>("help-close");
+const helpTabs = Array.from(
+  document.querySelectorAll<HTMLButtonElement>("[data-help-tab]"),
+);
+const helpPanes = Array.from(
+  document.querySelectorAll<HTMLElement>("[data-help-pane]"),
+);
+const exampleButtons = Array.from(
+  document.querySelectorAll<HTMLButtonElement>("[data-example]"),
+);
 
 const navPanBtn = el<HTMLButtonElement>("nav-pan");
 const navZoomBtn = el<HTMLButtonElement>("nav-zoom");
@@ -153,6 +168,8 @@ let cachedField: EscapeField | null = null;
 let cachedDisplayView: ViewState | null = null;
 let customLandmarks: Bookmark[] = [];
 let lastScannedFormula: string | null = null;
+let isFullscreenMode = false;
+let panelCollapsedBeforeFullscreen = false;
 let renderTimer: number | null = null;
 let rafPending = false;
 let previewOnly = false;
@@ -832,7 +849,112 @@ function openJuliaAtCursor(): void {
   setPreset("julia", true);
 }
 
+function setPanelCollapsed(collapsed: boolean): void {
+  appRoot.classList.toggle("panel-collapsed", collapsed);
+  panelToggle.setAttribute("aria-expanded", String(!collapsed));
+  window.setTimeout(resizeCanvases, 10);
+}
+
+function applyFullscreenState(active: boolean): void {
+  if (isFullscreenMode === active) return;
+  isFullscreenMode = active;
+  appRoot.classList.toggle("is-fullscreen", active);
+  fullscreenBtn.classList.toggle("active", active);
+  fullscreenBtn.setAttribute("aria-pressed", String(active));
+  fullscreenBtn.textContent = active ? "Exit Full" : "Fullscreen";
+
+  if (active) {
+    panelCollapsedBeforeFullscreen = appRoot.classList.contains("panel-collapsed");
+    setPanelCollapsed(true);
+  } else {
+    setPanelCollapsed(panelCollapsedBeforeFullscreen);
+  }
+}
+
+async function toggleFullscreen(): Promise<void> {
+  const entering = !isFullscreenMode;
+  applyFullscreenState(entering);
+
+  if (entering) {
+    if (document.fullscreenEnabled && !document.fullscreenElement) {
+      try {
+        await document.documentElement.requestFullscreen();
+      } catch {
+        // Keep CSS maximized-canvas fallback when browser/iframe blocks Fullscreen API
+      }
+    }
+  } else if (document.fullscreenElement) {
+    try {
+      await document.exitFullscreen();
+    } catch {
+      // Ignore exit errors
+    }
+  }
+}
+
+function setHelpTab(tabId: string): void {
+  for (const tab of helpTabs) {
+    const active = tab.dataset.helpTab === tabId;
+    tab.classList.toggle("active", active);
+    tab.setAttribute("aria-selected", String(active));
+  }
+  for (const pane of helpPanes) {
+    pane.classList.toggle("active", pane.dataset.helpPane === tabId);
+  }
+}
+
+function openHelpDialog(tabId?: string): void {
+  if (tabId) setHelpTab(tabId);
+  if (!helpDialog.open) {
+    helpDialog.showModal();
+  }
+}
+
 function wireEvents(): void {
+  helpBtn.addEventListener("click", () => openHelpDialog());
+  formulaHelpLink.addEventListener("click", () => openHelpDialog("functions"));
+  helpClose.addEventListener("click", () => helpDialog.close());
+  fullscreenBtn.addEventListener("click", () => {
+    void toggleFullscreen();
+  });
+
+  document.addEventListener("fullscreenchange", () => {
+    if (!document.fullscreenElement && isFullscreenMode) {
+      applyFullscreenState(false);
+    }
+  });
+
+  helpDialog.addEventListener("click", (e) => {
+    // Close when clicking the backdrop outside the dialog box
+    if (e.target === helpDialog) {
+      helpDialog.close();
+    }
+  });
+
+  for (const tab of helpTabs) {
+    tab.addEventListener("click", () => {
+      if (tab.dataset.helpTab) setHelpTab(tab.dataset.helpTab);
+    });
+  }
+
+  for (const btn of exampleButtons) {
+    btn.addEventListener("click", () => {
+      const expr = btn.dataset.example;
+      if (!expr) return;
+      formulaInput.value = expr;
+      state.preset = "custom";
+      for (const pBtn of presetButtons) {
+        pBtn.classList.toggle("active", pBtn.dataset.preset === "custom");
+      }
+      customFormulaGroup.hidden = false;
+      juliaGroup.hidden = true;
+      setAutopilot(false);
+      updateJuliaPipVisibility();
+      applyCustomFormula();
+      helpDialog.close();
+    });
+  }
+
   navPanBtn.addEventListener("click", () => setNavMode("pan"));
   navZoomBtn.addEventListener("click", () => setNavMode("zoom"));
   autopilotBtn.addEventListener("click", () => setAutopilot(!autopilotActive));
@@ -946,9 +1068,7 @@ function wireEvents(): void {
   });
 
   panelToggle.addEventListener("click", () => {
-    const collapsed = appRoot.classList.toggle("panel-collapsed");
-    panelToggle.setAttribute("aria-expanded", String(!collapsed));
-    window.setTimeout(resizeCanvases, 10);
+    setPanelCollapsed(!appRoot.classList.contains("panel-collapsed"));
   });
 
   zoomInBtn.addEventListener("click", () => zoomAt(viewportWidth * 0.5, viewportHeight * 0.5, 0.5));
@@ -965,7 +1085,7 @@ function wireEvents(): void {
   });
 
   viewport.addEventListener("pointerdown", (e) => {
-    if ((e.target as HTMLElement).closest(".hud-controls, .julia-pip, .panel-toggle")) return;
+    if ((e.target as HTMLElement).closest(".hud-controls, .hud-top-right, .julia-pip, .panel-toggle")) return;
     const rect = viewport.getBoundingClientRect();
     cursorScreenX = e.clientX - rect.left;
     cursorScreenY = e.clientY - rect.top;
@@ -1074,6 +1194,16 @@ function wireEvents(): void {
   window.addEventListener("keydown", (e) => {
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA") return;
+
+    if (e.key === "?") {
+      e.preventDefault();
+      if (helpDialog.open) helpDialog.close();
+      else openHelpDialog();
+      return;
+    }
+
+    if (helpDialog.open) return;
+
     const k = e.key.toLowerCase();
     if (k === "r") {
       setAutopilot(false);
@@ -1090,7 +1220,10 @@ function wireEvents(): void {
       juliaPipToggle.checked = !juliaPipToggle.checked;
       juliaPipEnabled = juliaPipToggle.checked;
       updateJuliaPipVisibility();
-    } else if (k === "f") {
+    } else if (k === "f" && e.shiftKey) {
+      e.preventDefault();
+      void toggleFullscreen();
+    } else if (k === "f" && !e.shiftKey) {
       flipImToggle.checked = !flipImToggle.checked;
       state.flipIm = flipImToggle.checked;
       cachedField = null;
@@ -1107,6 +1240,9 @@ function wireEvents(): void {
     } else if (e.key === "-") {
       zoomAt(viewportWidth * 0.5, viewportHeight * 0.5, 2);
     } else if (e.key === "Escape") {
+      if (isFullscreenMode && !document.fullscreenElement) {
+        applyFullscreenState(false);
+      }
       if (autopilotActive) setAutopilot(false);
       if (pinnedPoint) {
         pinnedPoint = null;
