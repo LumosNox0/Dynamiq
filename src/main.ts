@@ -6,6 +6,7 @@ import {
   findAutopilotTarget,
   renderEscapeField,
   renderJuliaPreview,
+  resolveCustomSeed,
   type EscapeField,
 } from "./fractal";
 import { PALETTES, paletteToCssGradient } from "./palettes";
@@ -15,6 +16,7 @@ import {
   PRESET_META,
   type Bookmark,
   type ComplexPoint,
+  type CustomSeedMode,
   type NavMode,
   type OrbitResult,
   type OutcolorMode,
@@ -89,6 +91,13 @@ const customFormulaGroup = el<HTMLDivElement>("custom-formula-group");
 const formulaInput = el<HTMLInputElement>("formula-input");
 const applyFormulaBtn = el<HTMLButtonElement>("apply-formula");
 const formulaError = el<HTMLParagraphElement>("formula-error");
+const seedButtons = Array.from(
+  document.querySelectorAll<HTMLButtonElement>("[data-seed]"),
+);
+const customZ0Group = el<HTMLDivElement>("custom-z0-group");
+const customZ0ReInput = el<HTMLInputElement>("custom-z0-re");
+const customZ0ImInput = el<HTMLInputElement>("custom-z0-im");
+const seedNote = el<HTMLParagraphElement>("seed-note");
 
 const juliaGroup = el<HTMLDivElement>("julia-group");
 const juliaReInput = el<HTMLInputElement>("julia-re");
@@ -122,6 +131,9 @@ let compiledFormula: CompiledFormula | null = compileFormula("z^2 + c");
 const state: RenderParams = {
   preset: "mandelbrot",
   formula: "z^2 + c",
+  customSeedMode: "auto",
+  customZ0Re: -1,
+  customZ0Im: 0,
   juliaRe: -0.745,
   juliaIm: 0.186,
   maxIter: 256,
@@ -454,7 +466,20 @@ async function updateOrbitAt(point: ComplexPoint): Promise<void> {
 
   const token = ++orbitRequestToken;
   const isJulia = state.preset === "julia";
-  const z0: ComplexPoint = isJulia ? point : { re: 0, im: 0 };
+  let z0: ComplexPoint;
+  if (isJulia) {
+    z0 = point;
+  } else if (state.preset === "custom" && compiledFormula) {
+    const seed = resolveCustomSeed(
+      compiledFormula,
+      state.customSeedMode,
+      state.customZ0Re,
+      state.customZ0Im,
+    );
+    z0 = seed.useC ? point : { re: seed.z0Re, im: seed.z0Im };
+  } else {
+    z0 = { re: 0, im: 0 };
+  }
   const c: ComplexPoint = isJulia ? { re: state.juliaRe, im: state.juliaIm } : point;
 
   const result = await computeOrbit(
@@ -622,8 +647,10 @@ function setPreset(preset: PresetId, reset = true): void {
     resetViewForPreset(preset, true);
   }
   if (preset === "custom" && compiledFormula && lastScannedFormula !== compiledFormula.source) {
+    syncSeedNote();
     runAutoLandmarks(false);
   } else {
+    syncSeedNote();
     renderBookmarks();
   }
   updateJuliaPipVisibility();
@@ -717,9 +744,42 @@ function runAutoLandmarks(scanCurrentViewport: boolean): void {
     center,
     span,
     scanCurrentViewport,
+    state.customSeedMode,
+    state.customZ0Re,
+    state.customZ0Im,
   );
   lastScannedFormula = compiledFormula.source;
   renderBookmarks();
+}
+
+function syncSeedNote(): void {
+  if (state.preset !== "custom" || !compiledFormula) {
+    seedNote.hidden = true;
+    seedNote.textContent = "";
+    return;
+  }
+  const seed = resolveCustomSeed(
+    compiledFormula,
+    state.customSeedMode,
+    state.customZ0Re,
+    state.customZ0Im,
+  );
+  if (seed.autoFallback) {
+    seedNote.hidden = false;
+    seedNote.textContent = "Auto seed switched to z₀ = c (pole/singularity detected at z = 0).";
+  } else if (state.customSeedMode === "zero") {
+    const [re, im] = compiledFormula.eval(0, 0, 0.5, 0.2);
+    if (!Number.isFinite(re) || !Number.isFinite(im)) {
+      seedNote.hidden = false;
+      seedNote.textContent = "Warning: z₀ = 0 hits NaN/Infinity for this formula. Switch to Auto, c, or Custom.";
+    } else {
+      seedNote.hidden = true;
+      seedNote.textContent = "";
+    }
+  } else {
+    seedNote.hidden = true;
+    seedNote.textContent = "";
+  }
 }
 
 function renderBookmarks(): void {
@@ -829,6 +889,7 @@ function applyCustomFormula(): void {
     state.formula = compiledFormula.source;
     formulaError.hidden = true;
     formulaError.textContent = "";
+    syncSeedNote();
     resetViewForPreset("custom", false);
     runAutoLandmarks(false);
     scheduleRender(false);
@@ -1006,6 +1067,44 @@ function wireEvents(): void {
   formulaInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter") applyCustomFormula();
   });
+
+  for (const btn of seedButtons) {
+    btn.addEventListener("click", () => {
+      const mode = btn.dataset.seed as CustomSeedMode;
+      state.customSeedMode = mode;
+      for (const b of seedButtons) {
+        b.classList.toggle("active", b.dataset.seed === mode);
+      }
+      customZ0Group.hidden = mode !== "custom";
+      syncSeedNote();
+      if (state.preset === "custom") {
+        runAutoLandmarks(false);
+        scheduleRender(false);
+        if (orbitEnabled && (pinnedPoint ?? lastOrbitPoint)) {
+          void updateOrbitAt((pinnedPoint ?? lastOrbitPoint)!);
+        }
+      }
+    });
+  }
+
+  const syncCustomZ0 = (rescan: boolean) => {
+    const re = Number(customZ0ReInput.value);
+    const im = Number(customZ0ImInput.value);
+    if (!Number.isFinite(re) || !Number.isFinite(im)) return;
+    state.customZ0Re = re;
+    state.customZ0Im = im;
+    if (state.preset === "custom" && state.customSeedMode === "custom") {
+      if (rescan) runAutoLandmarks(false);
+      scheduleRender(!rescan);
+      if (orbitEnabled && (pinnedPoint ?? lastOrbitPoint)) {
+        void updateOrbitAt((pinnedPoint ?? lastOrbitPoint)!);
+      }
+    }
+  };
+  customZ0ReInput.addEventListener("input", () => syncCustomZ0(false));
+  customZ0ImInput.addEventListener("input", () => syncCustomZ0(false));
+  customZ0ReInput.addEventListener("change", () => syncCustomZ0(true));
+  customZ0ImInput.addEventListener("change", () => syncCustomZ0(true));
 
   const syncJulia = () => {
     const re = Number(juliaReInput.value);

@@ -118,6 +118,24 @@
               Vars: <code>z</code>, <code>c</code>, <code>i</code>, <code>pi</code>, <code>e</code> ·
               Fn: <code>sin</code>, <code>cos</code>, <code>exp</code>, <code>ln</code>, <code>conj</code>, <code>abs</code>, <code>re</code>, <code>im</code>
             </p>
+            <div class="sub-label">Initial z<sub>0</sub> Seed</div>
+            <div class="mode-grid" role="group" aria-label="Initial z0 seed mode">
+              <button type="button" class="mini-chip active" data-seed="auto" title="Uses z0 = 0 normally, switches to z0 = c if there is a singularity at z = 0">Auto</button>
+              <button type="button" class="mini-chip" data-seed="zero" title="Always start at z0 = 0">0</button>
+              <button type="button" class="mini-chip" data-seed="c" title="Start at z0 = c (pixel coordinate)">c</button>
+              <button type="button" class="mini-chip" data-seed="custom" title="Custom fixed z0 starting point">Custom</button>
+            </div>
+            <div class="dual-inputs" id="custom-z0-group" hidden>
+              <label>
+                <span>Re(z<sub>0</sub>)</span>
+                <input id="custom-z0-re" type="number" step="0.1" value="-1" class="mono-input" />
+              </label>
+              <label>
+                <span>Im(z<sub>0</sub>)</span>
+                <input id="custom-z0-im" type="number" step="0.1" value="0" class="mono-input" />
+              </label>
+            </div>
+            <p class="hint seed-note" id="seed-note" hidden></p>
             <p class="error-msg" id="formula-error" hidden></p>
           </div>
 
@@ -270,7 +288,7 @@
               <tr><th>Token</th><th>Meaning</th></tr>
             </thead>
             <tbody>
-              <tr><td><code>z</code></td><td>Current iterate z<sub>n</sub> (starts at <code>0 + 0i</code> for custom parameter-plane maps)</td></tr>
+              <tr><td><code>z</code></td><td>Current iterate z<sub>n</sub> (starts at <code>z<sub>0</sub></code>; Auto uses <code>0</code>, or <code>c</code> when <code>z = 0</code> hits a pole/singularity)</td></tr>
               <tr><td><code>c</code></td><td>Complex coordinate of each pixel in the plane</td></tr>
               <tr><td><code>i</code></td><td>Imaginary unit (<code>0 + 1i</code>)</td></tr>
               <tr><td><code>pi</code></td><td>Circle constant π (<code>3.14159265…</code>)</td></tr>
@@ -338,8 +356,14 @@
             <button type="button" class="example-card" data-example="z^3 - 0.5*z + c">
               <code>z^3 - 0.5*z + c</code><span>Depressed Cubic</span>
             </button>
+            <button type="button" class="example-card" data-example="((z+1)^2)/(z) + c">
+              <code>((z+1)^2)/(z) + c</code><span>Rational Map (Auto z₀ = c)</span>
+            </button>
             <button type="button" class="example-card" data-example="z^2 + c^2">
               <code>z^2 + c^2</code><span>Quadratic Parameter</span>
+            </button>
+            <button type="button" class="example-card" data-example="z^-2 + c">
+              <code>z^-2 + c</code><span>Inverse-Square Map (Auto z₀ = c)</span>
             </button>
           </div>
         </div>
@@ -384,8 +408,8 @@
 
           <h3>Rendering Issues</h3>
           <ul class="help-list">
+            <li><strong>Division by zero / pole at <code>z = 0</code> (e.g., <code>((z+1)^2)/(z) + c</code>, <code>ln(z) + c</code>, <code>z^-2 + c</code>):</strong> Starting at <code>z<sub>0</sub> = 0</code> produces <code>NaN</code> on step 1 across the whole plane. Keep <strong>Initial z<sub>0</sub> Seed</strong> on <strong>Auto</strong> (which switches to <code>z<sub>0</sub> = c</code>), or pick a critical point like <code>-1</code> under <strong>Custom</strong>.</li>
             <li><strong>Blank or single-color canvas / 0 landmarks:</strong> The expression may diverge everywhere (e.g., <code>z + 100</code>) or stay bounded forever. Try increasing <strong>Bailout Radius</strong>, zooming out, or loading an example from the Functions tab.</li>
-            <li><strong>Division by zero or <code>ln(0)</code>:</strong> Produces <code>NaN</code>, which the escape loop treats as immediate divergence so the renderer stays stable.</li>
             <li><strong>Pixelated / blocky deep zoom:</strong> Double-precision <code>f64</code> arithmetic resolves down to roughly <code>1e-13</code>. Press <code>R</code> to reset when you hit floating-point limits.</li>
             <li><strong>Slow custom formula:</strong> Complex <code>sin</code>/<code>cos</code>/<code>exp</code>/<code>^</code> evaluate per pixel per iteration — lower <strong>Max Iterations</strong> while exploring, then raise it for export.</li>
           </ul>

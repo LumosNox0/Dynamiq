@@ -12,6 +12,8 @@ export type OutcolorMode = "smooth" | "bands" | "binary" | "trap";
 
 export type NavMode = "pan" | "zoom";
 
+export type CustomSeedMode = "auto" | "zero" | "c" | "custom";
+
 export interface ComplexPoint {
   re: number;
   im: number;
@@ -26,6 +28,9 @@ export interface ViewState {
 export interface RenderParams {
   preset: PresetId;
   formula: string;
+  customSeedMode: CustomSeedMode;
+  customZ0Re: number;
+  customZ0Im: number;
   juliaRe: number;
   juliaIm: number;
   maxIter: number;

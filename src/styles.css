@@ -576,6 +576,10 @@ input[type="range"]::-moz-range-thumb {
   line-height: 1.35;
 }
 
+.seed-note {
+  color: var(--accent);
+}
+
 .switch-row {
   display: flex;
   align-items: center;

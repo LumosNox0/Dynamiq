@@ -4,6 +4,7 @@ import {
   PRESET_META,
   type Bookmark,
   type ComplexPoint,
+  type CustomSeedMode,
   type OrbitResult,
   type RenderParams,
   type ViewState,
@@ -65,6 +66,60 @@ function stepBuiltin(
   }
 }
 
+export interface ResolvedCustomSeed {
+  useC: boolean;
+  z0Re: number;
+  z0Im: number;
+  autoFallback: boolean;
+}
+
+/**
+ * Resolves the initial z0 seed for custom expressions.
+ * In "auto" mode, probes z = 0 against representative c values; if the formula
+ * hits a pole/branch singularity at z = 0 (e.g. `((z+1)^2)/z + c`, `ln(z) + c`),
+ * it automatically switches to z0 = c instead of returning NaN on every pixel.
+ */
+export function resolveCustomSeed(
+  compiledFormula: CompiledFormula,
+  mode: CustomSeedMode,
+  customZ0Re: number,
+  customZ0Im: number,
+): ResolvedCustomSeed {
+  if (mode === "c") {
+    return { useC: true, z0Re: 0, z0Im: 0, autoFallback: false };
+  }
+  if (mode === "zero") {
+    return { useC: false, z0Re: 0, z0Im: 0, autoFallback: false };
+  }
+  if (mode === "custom") {
+    return {
+      useC: false,
+      z0Re: Number.isFinite(customZ0Re) ? customZ0Re : 0,
+      z0Im: Number.isFinite(customZ0Im) ? customZ0Im : 0,
+      autoFallback: false,
+    };
+  }
+
+  // "auto": probe whether z = 0 is valid
+  const probes: Array<[number, number]> = [
+    [0.5, 0.2],
+    [-0.4, 0.3],
+  ];
+  let validAtZero = true;
+  for (const [cr, ci] of probes) {
+    const [re, im] = compiledFormula.eval(0, 0, cr, ci);
+    if (!Number.isFinite(re) || !Number.isFinite(im)) {
+      validAtZero = false;
+      break;
+    }
+  }
+
+  if (!validAtZero) {
+    return { useC: true, z0Re: 0, z0Im: 0, autoFallback: true };
+  }
+  return { useC: false, z0Re: 0, z0Im: 0, autoFallback: false };
+}
+
 export function renderEscapeField(
   width: number,
   height: number,
@@ -92,6 +147,14 @@ export function renderEscapeField(
   const preset = params.preset;
   const isJulia = preset === "julia";
   const isCustom = preset === "custom" && compiledFormula !== null;
+  const customSeed = isCustom
+    ? resolveCustomSeed(
+        compiledFormula,
+        params.customSeedMode,
+        params.customZ0Re,
+        params.customZ0Im,
+      )
+    : null;
   const juliaRe = params.juliaRe;
   const juliaIm = params.juliaIm;
   const logDegree = Math.log(PRESET_META[preset].degree);
@@ -106,8 +169,18 @@ export function renderEscapeField(
     const planeRe = centerRe + (px - halfW) * scale;
     const planeIm = centerIm + ySign * (py - halfH) * scale;
 
-    let zr = isJulia ? planeRe : 0;
-    let zi = isJulia ? planeIm : 0;
+    let zr: number;
+    let zi: number;
+    if (isJulia) {
+      zr = planeRe;
+      zi = planeIm;
+    } else if (customSeed) {
+      zr = customSeed.useC ? planeRe : customSeed.z0Re;
+      zi = customSeed.useC ? planeIm : customSeed.z0Im;
+    } else {
+      zr = 0;
+      zi = 0;
+    }
     const cr = isJulia ? juliaRe : planeRe;
     const ci = isJulia ? juliaIm : planeIm;
 
@@ -507,6 +580,9 @@ export function discoverCustomLandmarks(
   searchCenter: ComplexPoint = PRESET_META.custom.defaultCenter,
   searchSpan = PRESET_META.custom.defaultSpan,
   isRescan = false,
+  customSeedMode: CustomSeedMode = "auto",
+  customZ0Re = 0,
+  customZ0Im = 0,
 ): Bookmark[] {
   const scanW = 120;
   const scanH = 84;
@@ -519,6 +595,9 @@ export function discoverCustomLandmarks(
       {
         preset: "custom",
         formula: compiledFormula.source,
+        customSeedMode,
+        customZ0Re,
+        customZ0Im,
         juliaRe: 0,
         juliaIm: 0,
         maxIter: scanIter,
