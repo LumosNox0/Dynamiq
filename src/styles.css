@@ -381,6 +381,21 @@ body {
   text-align: center;
 }
 
+.landmark-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.chip-auto {
+  border-style: dashed;
+}
+
+.chip-auto:hover {
+  border-style: solid;
+}
+
 kbd {
   display: inline-block;
   padding: 1px 4px;

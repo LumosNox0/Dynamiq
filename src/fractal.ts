@@ -1,6 +1,13 @@
 import type { CompiledFormula } from "./formula";
 import { buildPaletteLut, getPalette } from "./palettes";
-import { PRESET_META, type ComplexPoint, type OrbitResult, type RenderParams, type ViewState } from "./types";
+import {
+  PRESET_META,
+  type Bookmark,
+  type ComplexPoint,
+  type OrbitResult,
+  type RenderParams,
+  type ViewState,
+} from "./types";
 
 const LN2 = Math.log(2);
 const LUT_SIZE = 1024;
@@ -471,6 +478,146 @@ export function findAutopilotTarget(field: EscapeField): ComplexPoint | null {
   }
 
   return bestPt;
+}
+
+function labelForRegion(re: number, im: number, centerRe: number, centerIm: number, span: number, flipIm: boolean, hasBoundary: boolean): string {
+  const dx = (re - centerRe) / Math.max(span, 1e-12);
+  const dyRaw = (im - centerIm) / Math.max(span, 1e-12);
+  // Visual vertical direction matches what the user sees on screen
+  const dyScreenUp = flipIm ? -dyRaw : dyRaw;
+
+  let dir = "Center";
+  if (Math.hypot(dx, dyScreenUp) >= 0.08) {
+    const v = dyScreenUp > 0.08 ? "N" : dyScreenUp < -0.08 ? "S" : "";
+    const h = dx > 0.08 ? "E" : dx < -0.08 ? "W" : "";
+    dir = `${v}${h}`;
+  }
+  return `${dir} ${hasBoundary ? "Edge" : "Filament"}`;
+}
+
+/**
+ * Automatically scans a custom expression's complex plane to discover up to 6 distinct,
+ * visually rich landmarks using iteration diversity and boundary-crossing detection.
+ */
+export function discoverCustomLandmarks(
+  compiledFormula: CompiledFormula,
+  bailoutRadius: number,
+  flipIm: boolean,
+  maxIter = 128,
+  searchCenter: ComplexPoint = PRESET_META.custom.defaultCenter,
+  searchSpan = PRESET_META.custom.defaultSpan,
+  isRescan = false,
+): Bookmark[] {
+  const scanW = 120;
+  const scanH = 84;
+  const scanIter = Math.max(64, Math.min(200, Math.floor(maxIter)));
+
+  const scanOnce = (cx: number, cy: number, span: number, allowExteriorOnly: boolean): Bookmark[] => {
+    const field = renderEscapeField(
+      scanW,
+      scanH,
+      {
+        preset: "custom",
+        formula: compiledFormula.source,
+        juliaRe: 0,
+        juliaIm: 0,
+        maxIter: scanIter,
+        bailoutRadius,
+        outcolorMode: "smooth",
+        flipIm,
+        palette: "cobalt",
+        view: {
+          centerRe: cx,
+          centerIm: cy,
+          scale: span / scanW,
+        },
+      },
+      compiledFormula,
+      false,
+    );
+
+    const ySign = flipIm ? 1 : -1;
+    const scale = span / scanW;
+    const candidates: Array<{ re: number; im: number; score: number; uniq: number; hasBoundary: boolean }> = [];
+
+    for (let y = 6; y < scanH - 6; y += 2) {
+      for (let x = 6; x < scanW - 6; x += 2) {
+        let minIt = scanIter;
+        let maxIt = 0;
+        let inside = 0;
+        let outside = 0;
+        const distinct = new Set<number>();
+
+        for (let dy = -3; dy <= 3; dy++) {
+          const row = (y + dy) * scanW;
+          for (let dx = -3; dx <= 3; dx++) {
+            const v = field.iter[row + x + dx];
+            if (v < minIt) minIt = v;
+            if (v > maxIt) maxIt = v;
+            if (v >= scanIter) inside++;
+            else outside++;
+            distinct.add(v);
+          }
+        }
+
+        const hasBoundary = inside >= 3 && outside >= 6;
+        if (!hasBoundary && !(allowExteriorOnly && distinct.size >= 8 && maxIt - minIt >= 6)) {
+          continue;
+        }
+
+        const score = distinct.size * 4 + (maxIt - minIt) * 1.2 + (hasBoundary ? 220 : 0);
+        const re = cx + (x - scanW * 0.5) * scale;
+        const im = cy + ySign * (y - scanH * 0.5) * scale;
+        candidates.push({ re, im, score, uniq: distinct.size, hasBoundary });
+      }
+    }
+
+    candidates.sort((a, b) => b.score - a.score);
+    const picked: typeof candidates = [];
+    const minSep = span * 0.16;
+
+    for (const c of candidates) {
+      if (picked.every((p) => Math.hypot(c.re - p.re, c.im - p.im) >= minSep)) {
+        picked.push(c);
+        if (picked.length === 6) break;
+      }
+    }
+
+    const usedLabels = new Map<string, number>();
+    return picked.map((p, idx) => {
+      // Sharper iteration diversity gets a tighter zoom frame
+      const zoomRatio = p.uniq >= 24 ? 0.16 : p.uniq >= 14 ? 0.22 : 0.28;
+      const baseLabel = labelForRegion(p.re, p.im, cx, cy, span, flipIm, p.hasBoundary);
+      const count = (usedLabels.get(baseLabel) ?? 0) + 1;
+      usedLabels.set(baseLabel, count);
+      const label = count > 1 ? `${baseLabel} ${count}` : baseLabel;
+
+      return {
+        id: `auto_${idx}_${p.re.toFixed(3)}_${p.im.toFixed(3)}`,
+        label,
+        preset: "custom",
+        centerRe: p.re,
+        centerIm: p.im,
+        span: Math.max(1e-11, span * zoomRatio),
+        flipIm,
+        auto: true,
+      };
+    });
+  };
+
+  let results = scanOnce(searchCenter.re, searchCenter.im, searchSpan, false);
+  // If an arbitrary expression has no sharp interior boundary in the default box, widen or accept exterior filaments
+  if (results.length < 2 && !isRescan) {
+    results = scanOnce(0, 0, searchSpan * 2.2, false);
+  }
+  if (results.length < 2) {
+    results = scanOnce(searchCenter.re, searchCenter.im, searchSpan, true);
+  }
+  if (results.length === 0 && !isRescan) {
+    results = scanOnce(0, 0, searchSpan * 2.2, true);
+  }
+
+  return results;
 }
 
 export function computeOrbitWeb(

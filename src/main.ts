@@ -2,6 +2,7 @@ import { computeOrbit, fetchAppInfo } from "./bridge";
 import { compileFormula, type CompiledFormula } from "./formula";
 import {
   colorizeEscapeField,
+  discoverCustomLandmarks,
   findAutopilotTarget,
   renderEscapeField,
   renderJuliaPreview,
@@ -10,7 +11,7 @@ import {
 import { PALETTES, paletteToCssGradient } from "./palettes";
 import "./styles.css";
 import {
-  BOOKMARKS,
+  PRESET_BOOKMARKS,
   PRESET_META,
   type Bookmark,
   type ComplexPoint,
@@ -58,6 +59,9 @@ const juliaPipToggle = el<HTMLInputElement>("julia-pip-toggle");
 const flipImToggle = el<HTMLInputElement>("flip-im-toggle");
 const cycleSpeedRange = el<HTMLInputElement>("cycle-speed-range");
 const cycleSpeedVal = el<HTMLSpanElement>("cycle-speed-val");
+const landmarksLabel = el<HTMLSpanElement>("landmarks-label");
+const rescanLandmarksBtn = el<HTMLButtonElement>("rescan-landmarks");
+const landmarksHint = el<HTMLParagraphElement>("landmarks-hint");
 const bookmarkGrid = el<HTMLDivElement>("bookmark-grid");
 
 const presetButtons = Array.from(
@@ -74,9 +78,6 @@ const formulaError = el<HTMLParagraphElement>("formula-error");
 const juliaGroup = el<HTMLDivElement>("julia-group");
 const juliaReInput = el<HTMLInputElement>("julia-re");
 const juliaImInput = el<HTMLInputElement>("julia-im");
-const juliaMiniButtons = Array.from(
-  document.querySelectorAll<HTMLButtonElement>("[data-julia]"),
-);
 
 const maxIterRange = el<HTMLInputElement>("max-iter-range");
 const maxIterNum = el<HTMLInputElement>("max-iter-num");
@@ -150,6 +151,8 @@ let dragLastY = 0;
 
 let cachedField: EscapeField | null = null;
 let cachedDisplayView: ViewState | null = null;
+let customLandmarks: Bookmark[] = [];
+let lastScannedFormula: string | null = null;
 let renderTimer: number | null = null;
 let rafPending = false;
 let previewOnly = false;
@@ -601,6 +604,11 @@ function setPreset(preset: PresetId, reset = true): void {
   if (reset) {
     resetViewForPreset(preset, true);
   }
+  if (preset === "custom" && compiledFormula && lastScannedFormula !== compiledFormula.source) {
+    runAutoLandmarks(false);
+  } else {
+    renderBookmarks();
+  }
   updateJuliaPipVisibility();
   scheduleRender(false);
   if (orbitEnabled && (pinnedPoint ?? lastOrbitPoint)) {
@@ -675,15 +683,60 @@ function applyBookmark(bm: Bookmark): void {
   scheduleRender(false);
 }
 
-function buildBookmarks(): void {
+function runAutoLandmarks(scanCurrentViewport: boolean): void {
+  if (!compiledFormula) return;
+  const center = scanCurrentViewport
+    ? { re: state.view.centerRe, im: state.view.centerIm }
+    : PRESET_META.custom.defaultCenter;
+  const span = scanCurrentViewport
+    ? Math.max(1e-11, state.view.scale * viewportWidth)
+    : PRESET_META.custom.defaultSpan;
+
+  customLandmarks = discoverCustomLandmarks(
+    compiledFormula,
+    state.bailoutRadius,
+    state.flipIm,
+    Math.min(200, state.maxIter),
+    center,
+    span,
+    scanCurrentViewport,
+  );
+  lastScannedFormula = compiledFormula.source;
+  renderBookmarks();
+}
+
+function renderBookmarks(): void {
+  const isCustom = state.preset === "custom";
+  const items = state.preset === "custom" ? customLandmarks : PRESET_BOOKMARKS[state.preset];
+
+  landmarksLabel.textContent = isCustom
+    ? "Landmarks · Auto"
+    : `Landmarks · ${PRESET_META[state.preset].label}`;
+  rescanLandmarksBtn.hidden = !isCustom;
+
   bookmarkGrid.innerHTML = "";
-  for (const bm of BOOKMARKS) {
+  for (const bm of items) {
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "chip chip-bookmark";
+    btn.className = bm.auto ? "chip chip-bookmark chip-auto" : "chip chip-bookmark";
     btn.textContent = bm.label;
+    const coordStr = formatComplex(bm.centerRe, bm.centerIm, 4);
+    btn.title = bm.preset === "julia" && bm.juliaRe !== undefined && bm.juliaIm !== undefined
+      ? `Julia c = ${formatComplex(bm.juliaRe, bm.juliaIm, 3)}`
+      : `Jump to ${coordStr} (span ${bm.span.toPrecision(3)})`;
     btn.addEventListener("click", () => applyBookmark(bm));
     bookmarkGrid.append(btn);
+  }
+
+  if (isCustom && items.length === 0) {
+    landmarksHint.hidden = false;
+    landmarksHint.textContent = "No boundary features found in this region. Try another formula or zoom out and Rescan.";
+  } else if (isCustom) {
+    landmarksHint.hidden = false;
+    landmarksHint.textContent = `Auto-discovered ${items.length} regions for "${state.formula}". Use Rescan view after zooming.`;
+  } else {
+    landmarksHint.hidden = true;
+    landmarksHint.textContent = "";
   }
 }
 
@@ -759,6 +812,8 @@ function applyCustomFormula(): void {
     state.formula = compiledFormula.source;
     formulaError.hidden = true;
     formulaError.textContent = "";
+    resetViewForPreset("custom", false);
+    runAutoLandmarks(false);
     scheduleRender(false);
     if (orbitEnabled && (pinnedPoint ?? lastOrbitPoint)) {
       void updateOrbitAt((pinnedPoint ?? lastOrbitPoint)!);
@@ -788,10 +843,19 @@ function wireEvents(): void {
     cycleSpeedVal.textContent = `${cycleSpeed.toFixed(2)}×`;
   });
 
+  rescanLandmarksBtn.addEventListener("click", () => {
+    if (state.preset === "custom") {
+      runAutoLandmarks(true);
+    }
+  });
+
   flipImToggle.addEventListener("change", () => {
     state.flipIm = flipImToggle.checked;
     cachedField = null;
     cachedDisplayView = null;
+    if (state.preset === "custom") {
+      runAutoLandmarks(true);
+    }
     scheduleRender(false);
     if (!juliaPip.hidden) drawJuliaPip();
   });
@@ -834,15 +898,6 @@ function wireEvents(): void {
   };
   juliaReInput.addEventListener("input", syncJulia);
   juliaImInput.addEventListener("input", syncJulia);
-
-  for (const btn of juliaMiniButtons) {
-    btn.addEventListener("click", () => {
-      const [reStr, imStr] = (btn.dataset.julia ?? "0,0").split(",");
-      juliaReInput.value = reStr;
-      juliaImInput.value = imStr;
-      syncJulia();
-    });
-  }
 
   const syncMaxIter = (value: number) => {
     const clamped = Math.max(16, Math.min(2000, Math.round(value)));
@@ -1040,6 +1095,9 @@ function wireEvents(): void {
       state.flipIm = flipImToggle.checked;
       cachedField = null;
       cachedDisplayView = null;
+      if (state.preset === "custom") {
+        runAutoLandmarks(true);
+      }
       scheduleRender(false);
       if (!juliaPip.hidden) drawJuliaPip();
     } else if (k === "h") {
@@ -1063,7 +1121,7 @@ function wireEvents(): void {
 }
 
 async function init(): Promise<void> {
-  buildBookmarks();
+  renderBookmarks();
   buildPaletteControls();
   wireEvents();
 
