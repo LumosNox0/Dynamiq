@@ -20,3 +20,15 @@ Dynamiq provides a responsive graphical interface for iterating mathematical fun
 2. Adjust Parameters: Tune the Max Iterations for finer boundary detail and modify the Bailout Radius to control divergence detection.
 3. Navigate the Viewport: Use your mouse scroll wheel to zoom into boundary regions and click-and-drag to pan across the plane.
 4. Inspect Orbits: Toggle the orbit overlay to observe how individual starting values spiral toward fixed points or escape to infinity.
+
+### Views and color
+
+The preset menu includes Celtic, a magnet-like rational map, Phoenix, and Newton, plus a library of Julia constants. The Help dialog documents expression syntax, including `arg`, `log10`, `tanh`, and two-argument `pow`.
+
+Use **Share & Saved Views** to copy a link to the current viewport and settings, or save named views in local browser/app storage. Links include custom palette data; they open in a compatible hosted instance of Dynamiq (a desktop app's local URL is not a public website). Saved views are local to the current browser or app profile. The Custom palette can be edited by stop position and RGB values, randomized, and imported/exported as JSON. Positions must be unique and include 0 and 1.
+
+Color mapping offers escape angle, distance estimation, and minimum/maximum/mean orbit traps. Distance estimates for non-holomorphic maps are approximations, and unsupported or singular derivatives fall back to smooth coloring.
+
+### Development
+
+Run `npm install`, `npm run dev -- --host 0.0.0.0`, `npm test`, and `npm run build`. The Windows desktop application is built with Tauri and Rust via the GitHub Actions workflow.

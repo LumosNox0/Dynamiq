@@ -497,6 +497,94 @@ kbd {
   border-color: var(--accent);
 }
 
+.select-label {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.select-input {
+  width: 100%;
+  background: #0a0f1a;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: #f8fafc;
+  font: inherit;
+  font-size: 12px;
+  padding: 6px 8px;
+  outline: none;
+  cursor: pointer;
+  transition: border-color 120ms ease;
+}
+
+.select-input:focus {
+  border-color: var(--accent);
+}
+
+.palette-preview {
+  height: 12px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.editor-label {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.palette-import {
+  width: 100%;
+  resize: vertical;
+}
+
+.palette-stop-row {
+  display: grid;
+  grid-template-columns: 44px 44px 44px 44px 1fr;
+  gap: 4px;
+  align-items: center;
+  margin-bottom: 4px;
+}
+
+.palette-stop-row input {
+  width: 100%;
+  padding: 3px 4px;
+  font-size: 11px;
+}
+
+.palette-stop-row .stop-remove {
+  padding: 3px 6px;
+  font-size: 11px;
+}
+
+.saved-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.saved-item {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+}
+
+.saved-item .saved-name {
+  font-size: 11.5px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.saved-item button {
+  padding: 3px 8px;
+  font-size: 11px;
+}
+
 .num-pill {
   width: 68px;
   padding: 3px 6px;

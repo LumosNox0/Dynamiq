@@ -1,6 +1,7 @@
 import { computeOrbit, fetchAppInfo } from "./bridge";
 import { compileFormula, type CompiledFormula } from "./formula";
 import {
+  clearPaletteCache,
   colorizeEscapeField,
   discoverCustomLandmarks,
   findAutopilotTarget,
@@ -9,9 +10,10 @@ import {
   resolveCustomSeed,
   type EscapeField,
 } from "./fractal";
-import { PALETTES, paletteToCssGradient } from "./palettes";
+import { getAllPalettes, getCustomPalette, getPalette, paletteToCssGradient, randomizeCustomPalette, resetCustomPalette, setCustomPalette, validatePaletteJson } from "./palettes";
 import "./styles.css";
 import {
+  JULIA_PRESETS,
   PRESET_BOOKMARKS,
   PRESET_META,
   type Bookmark,
@@ -23,6 +25,7 @@ import {
   type PaletteId,
   type PresetId,
   type RenderParams,
+  type SavedView,
   type ViewState,
 } from "./types";
 
@@ -81,25 +84,20 @@ const rescanLandmarksBtn = el<HTMLButtonElement>("rescan-landmarks");
 const landmarksHint = el<HTMLParagraphElement>("landmarks-hint");
 const bookmarkGrid = el<HTMLDivElement>("bookmark-grid");
 
-const presetButtons = Array.from(
-  document.querySelectorAll<HTMLButtonElement>("[data-preset]"),
-);
-const outcolorButtons = Array.from(
-  document.querySelectorAll<HTMLButtonElement>("[data-outcolor]"),
-);
+const presetSelect = el<HTMLSelectElement>("preset-select");
+const outcolorSelect = el<HTMLSelectElement>("outcolor-select");
 const customFormulaGroup = el<HTMLDivElement>("custom-formula-group");
 const formulaInput = el<HTMLInputElement>("formula-input");
 const applyFormulaBtn = el<HTMLButtonElement>("apply-formula");
 const formulaError = el<HTMLParagraphElement>("formula-error");
-const seedButtons = Array.from(
-  document.querySelectorAll<HTMLButtonElement>("[data-seed]"),
-);
+const seedSelect = el<HTMLSelectElement>("seed-select");
 const customZ0Group = el<HTMLDivElement>("custom-z0-group");
 const customZ0ReInput = el<HTMLInputElement>("custom-z0-re");
 const customZ0ImInput = el<HTMLInputElement>("custom-z0-im");
 const seedNote = el<HTMLParagraphElement>("seed-note");
 
 const juliaGroup = el<HTMLDivElement>("julia-group");
+const juliaPresetSelect = el<HTMLSelectElement>("julia-preset-select");
 const juliaReInput = el<HTMLInputElement>("julia-re");
 const juliaImInput = el<HTMLInputElement>("julia-im");
 
@@ -107,7 +105,25 @@ const maxIterRange = el<HTMLInputElement>("max-iter-range");
 const maxIterNum = el<HTMLInputElement>("max-iter-num");
 const bailoutRange = el<HTMLInputElement>("bailout-range");
 const bailoutNum = el<HTMLInputElement>("bailout-num");
-const paletteList = el<HTMLDivElement>("palette-list");
+const paletteSelect = el<HTMLSelectElement>("palette-select");
+const palettePreview = el<HTMLDivElement>("palette-preview");
+const paletteEditor = el<HTMLDivElement>("palette-editor");
+const paletteNameInput = el<HTMLInputElement>("palette-name");
+const paletteStopsEl = el<HTMLDivElement>("palette-stops");
+const paletteAddStopBtn = el<HTMLButtonElement>("palette-add-stop");
+const paletteRandomizeBtn = el<HTMLButtonElement>("palette-randomize");
+const paletteResetBtn = el<HTMLButtonElement>("palette-reset");
+const paletteExportBtn = el<HTMLButtonElement>("palette-export");
+const paletteImportBtn = el<HTMLButtonElement>("palette-import-btn");
+const paletteImportText = el<HTMLTextAreaElement>("palette-import-text");
+const paletteError = el<HTMLParagraphElement>("palette-error");
+
+const copyLinkBtn = el<HTMLButtonElement>("copy-link");
+const shareStatus = el<HTMLParagraphElement>("share-status");
+const savedNameInput = el<HTMLInputElement>("saved-name");
+const saveViewBtn = el<HTMLButtonElement>("save-view");
+const savedListEl = el<HTMLDivElement>("saved-list");
+const savedHint = el<HTMLParagraphElement>("saved-hint");
 
 const orbitToggle = el<HTMLInputElement>("orbit-toggle");
 const clearOrbitBtn = el<HTMLButtonElement>("clear-orbit");
@@ -190,6 +206,268 @@ let lastAnimTime = 0;
 
 const offscreen = document.createElement("canvas");
 const offscreenCtx = offscreen.getContext("2d")!;
+
+const SAVED_VIEWS_KEY = "dynamiq.savedViews.v1";
+let savedViews: SavedView[] = [];
+let hashSyncTimer: number | null = null;
+
+function loadSavedViews(): void {
+  try {
+    const raw = localStorage.getItem(SAVED_VIEWS_KEY);
+    if (!raw) {
+      savedViews = [];
+      return;
+    }
+    const parsed = JSON.parse(raw) as unknown;
+    savedViews = Array.isArray(parsed) ? parsed.filter((v): v is SavedView => !!v && typeof v === "object" && typeof v.id === "string" && typeof v.name === "string" && Object.prototype.hasOwnProperty.call(PRESET_META, v.preset) && typeof v.centerRe === "number" && Number.isFinite(v.centerRe) && typeof v.centerIm === "number" && Number.isFinite(v.centerIm) && typeof v.span === "number" && Number.isFinite(v.span) && v.span > 0 && getAllPalettes().some(p => p.id === v.palette) && ["smooth", "bands", "binary", "distance", "angle", "trap-min", "trap-max", "trap-mean"].includes(v.outcolorMode) && typeof v.formula === "string" && ["auto", "zero", "c", "custom"].includes(v.customSeedMode) && [v.customZ0Re, v.customZ0Im, v.juliaRe, v.juliaIm, v.maxIter, v.bailoutRadius].every(Number.isFinite) && v.maxIter >= 1 && v.maxIter <= 2000 && v.bailoutRadius >= 2 && v.bailoutRadius <= 100 && typeof v.flipIm === "boolean").slice(0, 100) : [];
+  } catch {
+    savedViews = [];
+  }
+}
+
+function persistSavedViews(): void {
+  try {
+    localStorage.setItem(SAVED_VIEWS_KEY, JSON.stringify(savedViews));
+  } catch {
+    // Ignore storage failures
+  }
+}
+
+function encodeStateToHash(): string {
+  const params = new URLSearchParams();
+  params.set("p", state.preset);
+  if (state.preset === "custom") params.set("f", state.formula);
+  if (state.preset === "julia") {
+    params.set("jr", String(state.juliaRe));
+    params.set("ji", String(state.juliaIm));
+  }
+  params.set("cr", String(state.view.centerRe));
+  params.set("ci", String(state.view.centerIm));
+  params.set("s", String(state.view.scale * viewportWidth));
+  if (state.palette === "custom") params.set("palette", JSON.stringify(getCustomPalette()));
+  params.set("pal", state.palette);
+  params.set("oc", state.outcolorMode);
+  params.set("phase", String(colorPhase));
+  params.set("mi", String(state.maxIter));
+  params.set("bo", String(state.bailoutRadius));
+  params.set("fl", state.flipIm ? "1" : "0");
+  params.set("seed", state.customSeedMode);
+  params.set("z0r", String(state.customZ0Re));
+  params.set("z0i", String(state.customZ0Im));
+  return `#${params.toString()}`;
+}
+
+function syncHash(): void {
+  if (hashSyncTimer !== null) return;
+  hashSyncTimer = window.setTimeout(() => {
+    hashSyncTimer = null;
+    try {
+      history.replaceState(null, "", encodeStateToHash());
+    } catch {
+      // Ignore (e.g. file:// or sandboxed iframe)
+    }
+  }, 250);
+}
+
+function applyHashToState(): boolean {
+  const hash = window.location.hash;
+  if (!hash || hash.length < 2) return false;
+  try {
+    const params = new URLSearchParams(hash.slice(1));
+    const preset = params.get("p") as PresetId | null;
+    const validPresets: PresetId[] = [
+      "mandelbrot", "julia", "burning_ship", "tricorn", "multibrot3",
+      "celtic", "magnet", "phoenix", "newton", "custom",
+    ];
+    if (preset && validPresets.includes(preset)) {
+      state.preset = preset;
+    }
+    const formula = params.get("f");
+    if (formula) {
+      try {
+        compiledFormula = compileFormula(formula);
+        state.formula = compiledFormula.source;
+        formulaInput.value = compiledFormula.source;
+      } catch {
+        // Keep default formula on invalid hash formula
+      }
+    }
+    const num = (key: string): number | null => {
+      const raw = params.get(key);
+      if (raw === null) return null;
+      const v = Number(raw);
+      return Number.isFinite(v) ? v : null;
+    };
+    const jr = num("jr");
+    const ji = num("ji");
+    if (jr !== null) state.juliaRe = jr;
+    if (ji !== null) state.juliaIm = ji;
+    const cr = num("cr");
+    const ci = num("ci");
+    const s = num("s");
+    if (cr !== null) state.view.centerRe = cr;
+    if (ci !== null) state.view.centerIm = ci;
+    if (s !== null && s > 0) state.view.scale = s / Math.max(viewportWidth, 1);
+    const pal = params.get("pal") as PaletteId | null;
+    const validPalettes: PaletteId[] = ["cobalt", "xaos", "ember", "glacier", "viridis", "custom"];
+    if (pal && validPalettes.includes(pal)) state.palette = pal;
+    const paletteJson = params.get("palette");
+    if (pal === "custom" && paletteJson) { try { setCustomPalette(validatePaletteJson(JSON.parse(paletteJson))); clearPaletteCache(); } catch { /* ignore invalid palette */ } }
+    const ocRaw = params.get("oc");
+    const oc = ocRaw === "trap" ? "trap-min" : (ocRaw as OutcolorMode | null);
+    const validOc: OutcolorMode[] = [
+      "smooth", "bands", "binary", "distance", "angle", "trap-min", "trap-max", "trap-mean",
+    ];
+    if (oc && validOc.includes(oc)) state.outcolorMode = oc;
+    const phase = num("phase");
+    if (phase !== null) colorPhase = ((phase % 1) + 1) % 1;
+    const mi = num("mi");
+    if (mi !== null) state.maxIter = Math.max(16, Math.min(2000, Math.round(mi)));
+    const bo = num("bo");
+    if (bo !== null) state.bailoutRadius = Math.max(2, Math.min(100, bo));
+    const fl = params.get("fl");
+    if (fl !== null) state.flipIm = fl === "1";
+    const seed = params.get("seed") as CustomSeedMode | null;
+    const validSeed: CustomSeedMode[] = ["auto", "zero", "c", "custom"];
+    if (seed && validSeed.includes(seed)) state.customSeedMode = seed;
+    const z0r = num("z0r");
+    const z0i = num("z0i");
+    if (z0r !== null) state.customZ0Re = z0r;
+    if (z0i !== null) state.customZ0Im = z0i;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function snapshotCurrentView(name: string): SavedView {
+  return {
+    id: `sv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+    name,
+    createdAt: Date.now(),
+    preset: state.preset,
+    formula: state.formula,
+    customSeedMode: state.customSeedMode,
+    customZ0Re: state.customZ0Re,
+    customZ0Im: state.customZ0Im,
+    juliaRe: state.juliaRe,
+    juliaIm: state.juliaIm,
+    maxIter: state.maxIter,
+    bailoutRadius: state.bailoutRadius,
+    outcolorMode: state.outcolorMode,
+    flipIm: state.flipIm,
+    palette: state.palette,
+    centerRe: state.view.centerRe,
+    centerIm: state.view.centerIm,
+    span: state.view.scale * viewportWidth,
+    customPalette: state.palette === "custom" ? getCustomPalette() : undefined,
+    colorPhase,
+  };
+}
+
+function applySavedView(sv: SavedView): void {
+  setAutopilot(false);
+  state.preset = sv.preset;
+  presetSelect.value = sv.preset;
+  customFormulaGroup.hidden = sv.preset !== "custom";
+  juliaGroup.hidden = sv.preset !== "julia";
+  if (sv.preset === "custom") {
+    try {
+      compiledFormula = compileFormula(sv.formula);
+      state.formula = compiledFormula.source;
+      formulaInput.value = compiledFormula.source;
+    } catch {
+      // Keep current formula
+    }
+  }
+  state.customSeedMode = sv.customSeedMode;
+  seedSelect.value = sv.customSeedMode;
+  customZ0Group.hidden = sv.customSeedMode !== "custom";
+  state.customZ0Re = sv.customZ0Re;
+  state.customZ0Im = sv.customZ0Im;
+  customZ0ReInput.value = String(sv.customZ0Re);
+  customZ0ImInput.value = String(sv.customZ0Im);
+  state.juliaRe = sv.juliaRe;
+  state.juliaIm = sv.juliaIm;
+  juliaReInput.value = String(sv.juliaRe);
+  juliaImInput.value = String(sv.juliaIm);
+  state.maxIter = sv.maxIter;
+  maxIterNum.value = String(sv.maxIter);
+  maxIterRange.value = String(Math.min(1024, sv.maxIter));
+  state.bailoutRadius = sv.bailoutRadius;
+  bailoutNum.value = String(sv.bailoutRadius);
+  bailoutRange.value = String(Math.min(50, sv.bailoutRadius));
+  colorPhase = Number.isFinite(sv.colorPhase) ? sv.colorPhase! : 0;
+  state.outcolorMode = sv.outcolorMode;
+  outcolorSelect.value = sv.outcolorMode;
+  state.flipIm = sv.flipIm;
+  flipImToggle.checked = sv.flipIm;
+  state.palette = sv.palette;
+  if (sv.palette === "custom" && sv.customPalette) { try { setCustomPalette(validatePaletteJson(sv.customPalette)); clearPaletteCache(); buildPaletteControls(); } catch { /* invalid saved palette */ } }
+  paletteSelect.value = sv.palette;
+  palettePreview.style.background = paletteToCssGradient(getPalette(sv.palette));
+  paletteEditor.hidden = sv.palette !== "custom";
+  if (sv.palette === "custom") renderPaletteEditor();
+  const meta = PRESET_META[sv.preset];
+  baseScale =
+    Math.max(
+      meta.defaultSpan,
+      ((meta.defaultSpan * viewportWidth) / Math.max(viewportHeight, 1)) * 0.72,
+    ) / Math.max(viewportWidth, 1);
+  state.view = {
+    centerRe: sv.centerRe,
+    centerIm: sv.centerIm,
+    scale: sv.span / Math.max(viewportWidth, 1),
+  };
+  syncSeedNote();
+  if (sv.preset === "custom") {
+    runAutoLandmarks(false);
+  } else {
+    renderBookmarks();
+  }
+  updateJuliaPipVisibility();
+  syncHash();
+  scheduleRender(false);
+  if (orbitEnabled && (pinnedPoint ?? lastOrbitPoint)) {
+    void updateOrbitAt((pinnedPoint ?? lastOrbitPoint)!);
+  }
+}
+
+function renderSavedViews(): void {
+  savedListEl.innerHTML = "";
+  if (savedViews.length === 0) {
+    savedHint.hidden = false;
+    savedHint.textContent = "No saved views yet. Name the current view and press Save.";
+    return;
+  }
+  savedHint.hidden = true;
+  savedHint.textContent = "";
+  for (const sv of savedViews) {
+    const row = document.createElement("div");
+    row.className = "saved-item";
+    const name = document.createElement("span");
+    name.className = "saved-name";
+    name.textContent = sv.name;
+    name.title = `${PRESET_META[sv.preset].label} · ${formatComplex(sv.centerRe, sv.centerIm, 4)}`;
+    const jump = document.createElement("button");
+    jump.type = "button";
+    jump.className = "btn-secondary";
+    jump.textContent = "Go";
+    jump.addEventListener("click", () => applySavedView(sv));
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "btn-secondary";
+    del.textContent = "✕";
+    del.title = "Delete saved view";
+    del.addEventListener("click", () => {
+      savedViews = savedViews.filter((v) => v.id !== sv.id);
+      persistSavedViews();
+      renderSavedViews();
+    });
+    row.append(name, jump, del);
+    savedListEl.append(row);
+  }
+}
 
 function yAxisSign(): number {
   return state.flipIm ? 1 : -1;
@@ -360,6 +638,7 @@ function computeAndDraw(resolutionFactor: number): void {
 }
 
 function scheduleRender(interactive = false): void {
+  syncHash();
   syncHud();
   if (interactive) {
     reprojectPreviousFrame();
@@ -478,7 +757,7 @@ async function updateOrbitAt(point: ComplexPoint): Promise<void> {
     );
     z0 = seed.useC ? point : { re: seed.z0Re, im: seed.z0Im };
   } else {
-    z0 = { re: 0, im: 0 };
+    z0 = state.preset === "newton" ? { re: 1, im: 0 } : { re: 0, im: 0 };
   }
   const c: ComplexPoint = isJulia ? { re: state.juliaRe, im: state.juliaIm } : point;
 
@@ -638,9 +917,7 @@ function resizeCanvases(): void {
 
 function setPreset(preset: PresetId, reset = true): void {
   state.preset = preset;
-  for (const btn of presetButtons) {
-    btn.classList.toggle("active", btn.dataset.preset === preset);
-  }
+  presetSelect.value = preset;
   customFormulaGroup.hidden = preset !== "custom";
   juliaGroup.hidden = preset !== "julia";
   if (reset) {
@@ -662,28 +939,26 @@ function setPreset(preset: PresetId, reset = true): void {
 
 function setPalette(id: PaletteId): void {
   state.palette = id;
-  for (const node of paletteList.querySelectorAll<HTMLButtonElement>(".palette-option")) {
-    const active = node.dataset.palette === state.palette;
-    node.classList.toggle("active", active);
-    node.setAttribute("aria-checked", String(active));
-  }
+  paletteSelect.value = id;
+  palettePreview.style.background = paletteToCssGradient(getPalette(id));
+  paletteEditor.hidden = id !== "custom";
+  if (id === "custom") renderPaletteEditor();
+  syncHash();
   recolorOnly();
 }
 
 function setOutcolorMode(mode: OutcolorMode): void {
   state.outcolorMode = mode;
-  for (const btn of outcolorButtons) {
-    btn.classList.toggle("active", btn.dataset.outcolor === mode);
-  }
-  recolorOnly();
+  outcolorSelect.value = mode;
+  syncHash();
+  if (mode === "distance" && state.preset === "custom") scheduleRender(false);
+  else recolorOnly();
 }
 
 function applyBookmark(bm: Bookmark): void {
   setAutopilot(false);
   state.preset = bm.preset;
-  for (const btn of presetButtons) {
-    btn.classList.toggle("active", btn.dataset.preset === bm.preset);
-  }
+  presetSelect.value = bm.preset;
   customFormulaGroup.hidden = bm.preset !== "custom";
   juliaGroup.hidden = bm.preset !== "julia";
 
@@ -703,11 +978,7 @@ function applyBookmark(bm: Bookmark): void {
   }
   if (bm.palette) {
     state.palette = bm.palette;
-    for (const node of paletteList.querySelectorAll<HTMLButtonElement>(".palette-option")) {
-      const active = node.dataset.palette === state.palette;
-      node.classList.toggle("active", active);
-      node.setAttribute("aria-checked", String(active));
-    }
+    setPalette(bm.palette);
   }
 
   const meta = PRESET_META[bm.preset];
@@ -818,27 +1089,30 @@ function renderBookmarks(): void {
 }
 
 function buildPaletteControls(): void {
-  paletteList.innerHTML = "";
-  for (const pal of PALETTES) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "palette-option";
-    btn.dataset.palette = pal.id;
-    btn.setAttribute("role", "radio");
-    btn.setAttribute("aria-checked", String(pal.id === state.palette));
-    if (pal.id === state.palette) btn.classList.add("active");
+  paletteSelect.replaceChildren();
+  for (const pal of getAllPalettes()) paletteSelect.add(new Option(pal.name, pal.id));
+  paletteSelect.value = state.palette;
+  palettePreview.style.background = paletteToCssGradient(getPalette(state.palette));
+}
 
-    const swatch = document.createElement("span");
-    swatch.className = "palette-swatch";
-    swatch.style.background = paletteToCssGradient(pal);
-
-    const label = document.createElement("span");
-    label.textContent = pal.name;
-
-    btn.append(swatch, label);
-    btn.addEventListener("click", () => setPalette(pal.id));
-    paletteList.append(btn);
-  }
+function renderPaletteEditor(): void {
+  const p = getCustomPalette();
+  paletteNameInput.value = p.name;
+  paletteStopsEl.replaceChildren();
+  p.stops.forEach((stop, index) => {
+    const row = document.createElement("div"); row.className = "palette-stop-row";
+    for (const key of ["t", "r", "g", "b"] as const) {
+      const input = document.createElement("input"); input.type = "number"; input.className = "mono-input";
+      input.min = "0"; input.max = key === "t" ? "1" : "255"; input.step = key === "t" ? "0.01" : "1"; input.value = String(stop[key]); input.setAttribute("aria-label", `Stop ${index + 1} ${key}`);
+      input.addEventListener("change", () => { const next = getCustomPalette(); next.stops[index][key] = Number(input.value); updatePalette(next); }); row.append(input);
+    }
+    const remove = document.createElement("button"); remove.type = "button"; remove.className = "btn-secondary stop-remove"; remove.textContent = "Remove"; remove.disabled = p.stops.length <= 2 || index === 0 || index === p.stops.length - 1;
+    remove.addEventListener("click", () => { const next = getCustomPalette(); next.stops.splice(index, 1); updatePalette(next); }); row.append(remove); paletteStopsEl.append(row);
+  });
+}
+function updatePalette(p: ReturnType<typeof getCustomPalette>): void {
+  try { setCustomPalette(p); paletteError.hidden = true; clearPaletteCache(); buildPaletteControls(); renderPaletteEditor(); recolorOnly(); syncHash(); }
+  catch (err) { paletteError.textContent = err instanceof Error ? err.message : "Invalid palette"; paletteError.hidden = false; renderPaletteEditor(); }
 }
 
 function exportHighDpiPng(): void {
@@ -972,6 +1246,16 @@ function openHelpDialog(tabId?: string): void {
 }
 
 function wireEvents(): void {
+  juliaPresetSelect.addEventListener("change", () => { const j = JULIA_PRESETS.find(x => x.id === juliaPresetSelect.value); if (!j) return; state.juliaRe = j.re; state.juliaIm = j.im; juliaReInput.value = String(j.re); juliaImInput.value = String(j.im); scheduleRender(false); });
+  paletteNameInput.addEventListener("change", () => { const p = getCustomPalette(); p.name = paletteNameInput.value; updatePalette(p); });
+  paletteAddStopBtn.addEventListener("click", () => { const p = getCustomPalette(); if (p.stops.length >= 16) return; let best = 0; for (let i=1;i<p.stops.length-1;i++) if (p.stops[i+1].t-p.stops[i].t > p.stops[best+1].t-p.stops[best].t) best=i; const a=p.stops[best], b=p.stops[best+1]; p.stops.push({t:(a.t+b.t)/2,r:Math.round((a.r+b.r)/2),g:Math.round((a.g+b.g)/2),b:Math.round((a.b+b.b)/2)}); updatePalette(p); });
+  paletteRandomizeBtn.addEventListener("click", () => { randomizeCustomPalette(); updatePalette(getCustomPalette()); });
+  paletteResetBtn.addEventListener("click", () => { resetCustomPalette(); updatePalette(getCustomPalette()); });
+  paletteExportBtn.addEventListener("click", () => { const blob = new Blob([JSON.stringify(getCustomPalette(), null, 2)], {type:"application/json"}); const url = URL.createObjectURL(blob); const a = document.createElement("a"); a.href=url; a.download="dynamiq-palette.json"; a.click(); URL.revokeObjectURL(url); });
+  paletteImportBtn.addEventListener("click", () => { if (paletteImportText.hidden) { paletteImportText.hidden=false; paletteImportText.focus(); return; } try { updatePalette(validatePaletteJson(JSON.parse(paletteImportText.value))); paletteImportText.hidden=true; } catch (err) { paletteError.textContent = err instanceof Error ? err.message : "Invalid JSON"; paletteError.hidden=false; } });
+  copyLinkBtn.addEventListener("click", async () => { const url = new URL(window.location.href); url.hash = encodeStateToHash(); try { await navigator.clipboard.writeText(url.toString()); shareStatus.textContent = "Link copied."; } catch { shareStatus.textContent = `Copy this link: ${url}`; } shareStatus.hidden = false; });
+  saveViewBtn.addEventListener("click", () => { const name = savedNameInput.value.trim() || `${PRESET_META[state.preset].label} view`; savedViews.unshift(snapshotCurrentView(name)); persistSavedViews(); renderSavedViews(); savedNameInput.value=""; });
+
   helpBtn.addEventListener("click", () => openHelpDialog());
   formulaHelpLink.addEventListener("click", () => openHelpDialog("functions"));
   helpClose.addEventListener("click", () => helpDialog.close());
@@ -1004,9 +1288,7 @@ function wireEvents(): void {
       if (!expr) return;
       formulaInput.value = expr;
       state.preset = "custom";
-      for (const pBtn of presetButtons) {
-        pBtn.classList.toggle("active", pBtn.dataset.preset === "custom");
-      }
+      presetSelect.value = "custom";
       customFormulaGroup.hidden = false;
       juliaGroup.hidden = true;
       setAutopilot(false);
@@ -1050,42 +1332,21 @@ function wireEvents(): void {
   juliaPipCanvas.addEventListener("click", openJuliaAtCursor);
   juliaPipOpen.addEventListener("click", openJuliaAtCursor);
 
-  for (const btn of presetButtons) {
-    btn.addEventListener("click", () => {
-      setAutopilot(false);
-      setPreset(btn.dataset.preset as PresetId, true);
-    });
-  }
-
-  for (const btn of outcolorButtons) {
-    btn.addEventListener("click", () => {
-      setOutcolorMode(btn.dataset.outcolor as OutcolorMode);
-    });
-  }
+  presetSelect.addEventListener("change", () => { setAutopilot(false); setPreset(presetSelect.value as PresetId, true); });
+  outcolorSelect.addEventListener("change", () => setOutcolorMode(outcolorSelect.value as OutcolorMode));
+  paletteSelect.addEventListener("change", () => setPalette(paletteSelect.value as PaletteId));
 
   applyFormulaBtn.addEventListener("click", applyCustomFormula);
   formulaInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter") applyCustomFormula();
   });
 
-  for (const btn of seedButtons) {
-    btn.addEventListener("click", () => {
-      const mode = btn.dataset.seed as CustomSeedMode;
-      state.customSeedMode = mode;
-      for (const b of seedButtons) {
-        b.classList.toggle("active", b.dataset.seed === mode);
-      }
-      customZ0Group.hidden = mode !== "custom";
-      syncSeedNote();
-      if (state.preset === "custom") {
-        runAutoLandmarks(false);
-        scheduleRender(false);
-        if (orbitEnabled && (pinnedPoint ?? lastOrbitPoint)) {
-          void updateOrbitAt((pinnedPoint ?? lastOrbitPoint)!);
-        }
-      }
-    });
-  }
+  seedSelect.addEventListener("change", () => {
+    state.customSeedMode = seedSelect.value as CustomSeedMode;
+    customZ0Group.hidden = state.customSeedMode !== "custom";
+    syncSeedNote();
+    if (state.preset === "custom") { runAutoLandmarks(false); scheduleRender(false); }
+  });
 
   const syncCustomZ0 = (rescan: boolean) => {
     const re = Number(customZ0ReInput.value);
@@ -1112,6 +1373,7 @@ function wireEvents(): void {
     if (!Number.isFinite(re) || !Number.isFinite(im)) return;
     state.juliaRe = re;
     state.juliaIm = im;
+    juliaPresetSelect.value = JULIA_PRESETS.find(j => j.re === re && j.im === im)?.id ?? "";
     scheduleRender(true);
     if (orbitEnabled && (pinnedPoint ?? lastOrbitPoint)) {
       void updateOrbitAt((pinnedPoint ?? lastOrbitPoint)!);
@@ -1356,14 +1618,25 @@ function wireEvents(): void {
 }
 
 async function init(): Promise<void> {
-  renderBookmarks();
   buildPaletteControls();
+  for (const j of JULIA_PRESETS) juliaPresetSelect.add(new Option(j.label, j.id));
+  loadSavedViews(); renderSavedViews();
   wireEvents();
 
   const rect = viewport.getBoundingClientRect();
   viewportWidth = Math.max(1, Math.floor(rect.width));
   viewportHeight = Math.max(1, Math.floor(rect.height));
   resetViewForPreset(state.preset, true);
+  applyHashToState();
+  presetSelect.value = state.preset; customFormulaGroup.hidden = state.preset !== "custom"; juliaGroup.hidden = state.preset !== "julia";
+  seedSelect.value = state.customSeedMode; customZ0Group.hidden = state.customSeedMode !== "custom";
+  customZ0ReInput.value = String(state.customZ0Re); customZ0ImInput.value = String(state.customZ0Im);
+  juliaReInput.value = String(state.juliaRe); juliaImInput.value = String(state.juliaIm);
+  juliaPresetSelect.value = JULIA_PRESETS.find(j => j.re === state.juliaRe && j.im === state.juliaIm)?.id ?? "";
+  maxIterNum.value = maxIterRange.value = String(state.maxIter); bailoutNum.value = bailoutRange.value = String(state.bailoutRadius);
+  outcolorSelect.value = state.outcolorMode; flipImToggle.checked = state.flipIm;
+  buildPaletteControls(); paletteEditor.hidden = state.palette !== "custom"; if (state.palette === "custom") renderPaletteEditor();
+  syncSeedNote(); renderBookmarks(); updateJuliaPipVisibility();
   resizeCanvases();
 
   const info = await fetchAppInfo();

@@ -36,7 +36,7 @@ pub struct OrbitResponse {
     pub escape_iter: Option<u32>,
 }
 
-fn step_preset(preset: &str, z: ComplexPoint, c: ComplexPoint) -> Result<ComplexPoint, String> {
+fn step_preset(preset: &str, z: ComplexPoint, c: ComplexPoint, prev: ComplexPoint) -> Result<ComplexPoint, String> {
     match preset {
         "mandelbrot" | "julia" => Ok(ComplexPoint {
             re: z.re * z.re - z.im * z.im + c.re,
@@ -62,6 +62,10 @@ fn step_preset(preset: &str, z: ComplexPoint, c: ComplexPoint) -> Result<Complex
                 im: z.im * (3.0 * r2 - i2) + c.im,
             })
         }
+        "celtic" => Ok(ComplexPoint { re: (z.re*z.re-z.im*z.im).abs()+c.re, im: 2.0*z.re*z.im+c.im }),
+        "phoenix" => Ok(ComplexPoint { re:z.re*z.re-z.im*z.im+c.re+0.5*prev.re, im:2.0*z.re*z.im+c.im+0.5*prev.im }),
+        "magnet" => { let ur=z.re*z.re-z.im*z.im+c.re; let ui=2.0*z.re*z.im+c.im; let vr=ur*ur-ui*ui+c.re; let vi=2.0*ur*ui+c.im; let wr=2.0*z.re+c.re; let wi=2.0*z.im+c.im; let d=wr*wr+wi*wi; Ok(ComplexPoint { re:(vr*wr+vi*wi)/d, im:(vi*wr-vr*wi)/d }) }
+        "newton" => { let ar=z.re*z.re-z.im*z.im; let ai=2.0*z.re*z.im; let nr=2.0*(ar*z.re-ai*z.im)+c.re; let ni=2.0*(ar*z.im+ai*z.re)+c.im; let dr=3.0*ar; let di=3.0*ai; let d=dr*dr+di*di; Ok(ComplexPoint { re:(nr*dr+ni*di)/d, im:(ni*dr-nr*di)/d }) }
         other => Err(format!("Unsupported preset for native orbit computation: {other}")),
     }
 }
@@ -91,6 +95,7 @@ fn compute_orbit(request: OrbitRequest) -> Result<OrbitResponse, String> {
         re: request.z0_re,
         im: request.z0_im,
     };
+    let mut prev = z;
     let c = ComplexPoint {
         re: request.c_re,
         im: request.c_im,
@@ -103,8 +108,9 @@ fn compute_orbit(request: OrbitRequest) -> Result<OrbitResponse, String> {
     let mut escape_iter = None;
 
     for iter in 0..max_iter {
-        let next = step_preset(&request.preset, z, c)?;
+        let next = step_preset(&request.preset, z, c, prev)?;
         points.push(next);
+        prev = z;
         z = next;
 
         if !z.re.is_finite() || !z.im.is_finite() || z.re * z.re + z.im * z.im > bailout_sq {

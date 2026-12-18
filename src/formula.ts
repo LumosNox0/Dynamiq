@@ -14,11 +14,17 @@ type ExprNode =
   | { kind: "var"; name: "z" | "c" }
   | { kind: "neg"; inner: ExprNode }
   | { kind: "bin"; op: "+" | "-" | "*" | "/" | "^"; left: ExprNode; right: ExprNode }
-  | { kind: "call"; name: string; arg: ExprNode };
+  | { kind: "call"; name: string; args: ExprNode[] };
 
 export interface CompiledFormula {
   source: string;
   eval(zRe: number, zIm: number, cRe: number, cIm: number): [number, number];
+  evalWithDerivatives(
+    zRe: number,
+    zIm: number,
+    cRe: number,
+    cIm: number,
+  ): { value: [number, number]; dz: [number, number]; dc: [number, number] };
 }
 
 const UNARY_FUNCTIONS = new Set([
@@ -27,15 +33,20 @@ const UNARY_FUNCTIONS = new Set([
   "tan",
   "sinh",
   "cosh",
+  "tanh",
   "exp",
   "ln",
   "log",
+  "log10",
   "sqrt",
+  "arg",
   "abs",
   "conj",
   "re",
   "im",
 ]);
+
+const BINARY_FUNCTIONS = new Set(["pow"]);
 
 function tokenize(input: string): Token[] {
   const tokens: Token[] = [];
@@ -224,19 +235,25 @@ class Parser {
       if (name === "e") {
         return { kind: "const", re: Math.E, im: 0 };
       }
-      if (UNARY_FUNCTIONS.has(name)) {
+      if (UNARY_FUNCTIONS.has(name) || BINARY_FUNCTIONS.has(name)) {
         const next = this.peek();
         if (next?.type !== "lparen") {
           throw new Error(`Expected "(" after function "${name}".`);
         }
         this.consume();
         const arg = this.parseAddSub();
+        const args = [arg];
+        if (BINARY_FUNCTIONS.has(name)) {
+          if (this.peek()?.type !== "comma") throw new Error(`Expected comma in "${name}(...)".`);
+          this.consume();
+          args.push(this.parseAddSub());
+        }
         const close = this.peek();
         if (close?.type !== "rparen") {
           throw new Error(`Missing closing ")" in "${name}(...)".`);
         }
         this.consume();
-        return { kind: "call", name, arg };
+        return { kind: "call", name, args };
       }
       throw new Error(`Unknown identifier: "${name}"`);
     }
@@ -306,7 +323,21 @@ function evalNode(
       }
     }
     case "call": {
-      const [ar, ai] = evalNode(node.arg, zRe, zIm, cRe, cIm);
+      if (node.name === "pow") {
+        const [ar, ai] = evalNode(node.args[0], zRe, zIm, cRe, cIm);
+        const [br, bi] = evalNode(node.args[1], zRe, zIm, cRe, cIm);
+        const magSq = ar * ar + ai * ai;
+        if (magSq === 0) {
+          return br > 0 && bi === 0 ? [0, 0] : [NaN, NaN];
+        }
+        const lnR = 0.5 * Math.log(magSq);
+        const theta = Math.atan2(ai, ar);
+        const expRe = br * lnR - bi * theta;
+        const expIm = br * theta + bi * lnR;
+        const scale = Math.exp(expRe);
+        return [scale * Math.cos(expIm), scale * Math.sin(expIm)];
+      }
+      const [ar, ai] = evalNode(node.args[0], zRe, zIm, cRe, cIm);
       switch (node.name) {
         case "sin":
           return [Math.sin(ar) * Math.cosh(ai), Math.cos(ar) * Math.sinh(ai)];
@@ -325,6 +356,11 @@ function evalNode(
           return [Math.sinh(ar) * Math.cos(ai), Math.cosh(ar) * Math.sin(ai)];
         case "cosh":
           return [Math.cosh(ar) * Math.cos(ai), Math.sinh(ar) * Math.sin(ai)];
+        case "tanh": {
+          const denom = Math.cosh(2 * ar) + Math.cos(2 * ai);
+          if (denom === 0) return [NaN, NaN];
+          return [Math.sinh(2 * ar) / denom, Math.sin(2 * ai) / denom];
+        }
         case "exp": {
           const ea = Math.exp(ar);
           return [ea * Math.cos(ai), ea * Math.sin(ai)];
@@ -335,12 +371,20 @@ function evalNode(
           if (magSq === 0) return [NaN, NaN];
           return [0.5 * Math.log(magSq), Math.atan2(ai, ar)];
         }
+        case "log10": {
+          const magSq = ar * ar + ai * ai;
+          if (magSq === 0) return [NaN, NaN];
+          const ln10 = Math.log(10);
+          return [0.5 * Math.log(magSq) / ln10, Math.atan2(ai, ar) / ln10];
+        }
         case "sqrt": {
           const r = Math.hypot(ar, ai);
           const u = Math.sqrt((r + ar) * 0.5);
           const v = (ai < 0 ? -1 : 1) * Math.sqrt(Math.max(0, (r - ar) * 0.5));
           return [u, v];
         }
+        case "arg":
+          return [Math.atan2(ai, ar), 0];
         case "abs":
           return [Math.hypot(ar, ai), 0];
         case "conj":
@@ -356,6 +400,208 @@ function evalNode(
   }
 }
 
+type C2 = [number, number];
+
+function cmul(a: C2, b: C2): C2 {
+  return [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]];
+}
+function cdiv(a: C2, b: C2): C2 {
+  const denom = b[0] * b[0] + b[1] * b[1];
+  if (denom === 0) return [NaN, NaN];
+  return [(a[0] * b[0] + a[1] * b[1]) / denom, (a[1] * b[0] - a[0] * b[1]) / denom];
+}
+function cadd(a: C2, b: C2): C2 {
+  return [a[0] + b[0], a[1] + b[1]];
+}
+function csub(a: C2, b: C2): C2 {
+  return [a[0] - b[0], a[1] - b[1]];
+}
+function cneg(a: C2): C2 {
+  return [-a[0], -a[1]];
+}
+function cexp(a: C2): C2 {
+  const ea = Math.exp(a[0]);
+  return [ea * Math.cos(a[1]), ea * Math.sin(a[1])];
+}
+function clog(a: C2): C2 {
+  const magSq = a[0] * a[0] + a[1] * a[1];
+  if (magSq === 0) return [NaN, NaN];
+  return [0.5 * Math.log(magSq), Math.atan2(a[1], a[0])];
+}
+function csqrt(a: C2): C2 {
+  const r = Math.hypot(a[0], a[1]);
+  const u = Math.sqrt((r + a[0]) * 0.5);
+  const v = (a[1] < 0 ? -1 : 1) * Math.sqrt(Math.max(0, (r - a[0]) * 0.5));
+  return [u, v];
+}
+function csin(a: C2): C2 {
+  return [Math.sin(a[0]) * Math.cosh(a[1]), Math.cos(a[0]) * Math.sinh(a[1])];
+}
+function ccos(a: C2): C2 {
+  return [Math.cos(a[0]) * Math.cosh(a[1]), -Math.sin(a[0]) * Math.sinh(a[1])];
+}
+function csinh(a: C2): C2 {
+  return [Math.sinh(a[0]) * Math.cos(a[1]), Math.cosh(a[0]) * Math.sin(a[1])];
+}
+function ccosh(a: C2): C2 {
+  return [Math.cosh(a[0]) * Math.cos(a[1]), Math.sinh(a[0]) * Math.sin(a[1])];
+}
+function ctanh(a: C2): C2 {
+  const denom = Math.cosh(2 * a[0]) + Math.cos(2 * a[1]);
+  if (denom === 0) return [NaN, NaN];
+  return [Math.sinh(2 * a[0]) / denom, Math.sin(2 * a[1]) / denom];
+}
+function cpow(a: C2, b: C2): C2 {
+  const magSq = a[0] * a[0] + a[1] * a[1];
+  if (magSq === 0) {
+    return b[0] > 0 && b[1] === 0 ? [0, 0] : [NaN, NaN];
+  }
+  const lnR = 0.5 * Math.log(magSq);
+  const theta = Math.atan2(a[1], a[0]);
+  const expRe = b[0] * lnR - b[1] * theta;
+  const expIm = b[0] * theta + b[1] * lnR;
+  const scale = Math.exp(expRe);
+  return [scale * Math.cos(expIm), scale * Math.sin(expIm)];
+}
+
+interface DerivResult {
+  v: C2;
+  dz: C2;
+  dc: C2;
+}
+
+function evalNodeDeriv(
+  node: ExprNode,
+  zRe: number,
+  zIm: number,
+  cRe: number,
+  cIm: number,
+): DerivResult {
+  switch (node.kind) {
+    case "const":
+      return { v: [node.re, node.im], dz: [0, 0], dc: [0, 0] };
+    case "var":
+      return node.name === "z"
+        ? { v: [zRe, zIm], dz: [1, 0], dc: [0, 0] }
+        : { v: [cRe, cIm], dz: [0, 0], dc: [1, 0] };
+    case "neg": {
+      const inner = evalNodeDeriv(node.inner, zRe, zIm, cRe, cIm);
+      return { v: cneg(inner.v), dz: cneg(inner.dz), dc: cneg(inner.dc) };
+    }
+    case "bin": {
+      const a = evalNodeDeriv(node.left, zRe, zIm, cRe, cIm);
+      const b = evalNodeDeriv(node.right, zRe, zIm, cRe, cIm);
+      switch (node.op) {
+        case "+":
+          return { v: cadd(a.v, b.v), dz: cadd(a.dz, b.dz), dc: cadd(a.dc, b.dc) };
+        case "-":
+          return { v: csub(a.v, b.v), dz: csub(a.dz, b.dz), dc: csub(a.dc, b.dc) };
+        case "*":
+          return {
+            v: cmul(a.v, b.v),
+            dz: cadd(cmul(a.dz, b.v), cmul(a.v, b.dz)),
+            dc: cadd(cmul(a.dc, b.v), cmul(a.v, b.dc)),
+          };
+        case "/": {
+          const bSq = cmul(b.v, b.v);
+          return {
+            v: cdiv(a.v, b.v),
+            dz: cdiv(csub(cmul(a.dz, b.v), cmul(a.v, b.dz)), bSq),
+            dc: cdiv(csub(cmul(a.dc, b.v), cmul(a.v, b.dc)), bSq),
+          };
+        }
+        case "^": {
+          const v = cpow(a.v, b.v);
+          if (a.v[0] === 0 && a.v[1] === 0 && b.v[1] === 0 && Number.isInteger(b.v[0]) && b.v[0] >= 1 && b.dz[0] === 0 && b.dz[1] === 0 && b.dc[0] === 0 && b.dc[1] === 0) {
+            const factor: C2 = b.v[0] === 1 ? [1, 0] : [0, 0];
+            return { v, dz: cmul(factor, a.dz), dc: cmul(factor, a.dc) };
+          }
+          const lnA = clog(a.v);
+          const aInv = cdiv([1, 0], a.v);
+          const termZ = cadd(cmul(b.dz, lnA), cmul(b.v, cmul(a.dz, aInv)));
+          const termC = cadd(cmul(b.dc, lnA), cmul(b.v, cmul(a.dc, aInv)));
+          return { v, dz: cmul(v, termZ), dc: cmul(v, termC) };
+        }
+      }
+    }
+    case "call": {
+      if (node.name === "pow") {
+        const a = evalNodeDeriv(node.args[0], zRe, zIm, cRe, cIm);
+        const b = evalNodeDeriv(node.args[1], zRe, zIm, cRe, cIm);
+        const v = cpow(a.v, b.v);
+        if (a.v[0] === 0 && a.v[1] === 0 && b.v[1] === 0 && Number.isInteger(b.v[0]) && b.v[0] >= 1 && b.dz[0] === 0 && b.dz[1] === 0 && b.dc[0] === 0 && b.dc[1] === 0) {
+          const factor: C2 = b.v[0] === 1 ? [1, 0] : [0, 0];
+          return { v, dz: cmul(factor, a.dz), dc: cmul(factor, a.dc) };
+        }
+        const lnA = clog(a.v);
+        const aInv = cdiv([1, 0], a.v);
+        const termZ = cadd(cmul(b.dz, lnA), cmul(b.v, cmul(a.dz, aInv)));
+        const termC = cadd(cmul(b.dc, lnA), cmul(b.v, cmul(a.dc, aInv)));
+        return { v, dz: cmul(v, termZ), dc: cmul(v, termC) };
+      }
+      const a = evalNodeDeriv(node.args[0], zRe, zIm, cRe, cIm);
+      switch (node.name) {
+        case "sin":
+          return { v: csin(a.v), dz: cmul(ccos(a.v), a.dz), dc: cmul(ccos(a.v), a.dc) };
+        case "cos":
+          return { v: ccos(a.v), dz: cmul(cneg(csin(a.v)), a.dz), dc: cmul(cneg(csin(a.v)), a.dc) };
+        case "tan": {
+          const cv = ccos(a.v);
+          const secSq = cdiv([1, 0], cmul(cv, cv));
+          return { v: cdiv(csin(a.v), cv), dz: cmul(secSq, a.dz), dc: cmul(secSq, a.dc) };
+        }
+        case "sinh":
+          return { v: csinh(a.v), dz: cmul(ccosh(a.v), a.dz), dc: cmul(ccosh(a.v), a.dc) };
+        case "cosh":
+          return { v: ccosh(a.v), dz: cmul(csinh(a.v), a.dz), dc: cmul(csinh(a.v), a.dc) };
+        case "tanh": {
+          const v = ctanh(a.v);
+          const sechSq = csub([1, 0], cmul(v, v));
+          return { v, dz: cmul(sechSq, a.dz), dc: cmul(sechSq, a.dc) };
+        }
+        case "exp": {
+          const v = cexp(a.v);
+          return { v, dz: cmul(v, a.dz), dc: cmul(v, a.dc) };
+        }
+        case "ln":
+        case "log": {
+          const aInv = cdiv([1, 0], a.v);
+          return { v: clog(a.v), dz: cmul(aInv, a.dz), dc: cmul(aInv, a.dc) };
+        }
+        case "log10": {
+          const aInv = cdiv([1, 0], a.v);
+          const invLn10: C2 = [1 / Math.log(10), 0];
+          const scaled = cmul(aInv, invLn10);
+          const lnV = clog(a.v);
+          return {
+            v: [lnV[0] / Math.log(10), lnV[1] / Math.log(10)],
+            dz: cmul(scaled, a.dz),
+            dc: cmul(scaled, a.dc),
+          };
+        }
+        case "sqrt": {
+          const v = csqrt(a.v);
+          const denom = cmul([2, 0], v);
+          const inv = cdiv([1, 0], denom);
+          return { v, dz: cmul(inv, a.dz), dc: cmul(inv, a.dc) };
+        }
+        case "arg":
+          return { v: [Math.atan2(a.v[1], a.v[0]), 0], dz: [0, 0], dc: [0, 0] };
+        case "abs":
+          return { v: [Math.hypot(a.v[0], a.v[1]), 0], dz: [0, 0], dc: [0, 0] };
+        case "conj":
+          return { v: [a.v[0], -a.v[1]], dz: [0, 0], dc: [0, 0] };
+        case "re":
+          return { v: [a.v[0], 0], dz: [0, 0], dc: [0, 0] };
+        case "im":
+          return { v: [a.v[1], 0], dz: [0, 0], dc: [0, 0] };
+        default:
+          return { v: [NaN, NaN], dz: [0, 0], dc: [0, 0] };
+      }
+    }
+  }
+}
+
 export function compileFormula(source: string): CompiledFormula {
   const trimmed = source.trim();
   const tokens = tokenize(trimmed);
@@ -364,6 +610,15 @@ export function compileFormula(source: string): CompiledFormula {
     source: trimmed,
     eval(zRe: number, zIm: number, cRe: number, cIm: number): [number, number] {
       return evalNode(ast, zRe, zIm, cRe, cIm);
+    },
+    evalWithDerivatives(
+      zRe: number,
+      zIm: number,
+      cRe: number,
+      cIm: number,
+    ): { value: [number, number]; dz: [number, number]; dc: [number, number] } {
+      const r = evalNodeDeriv(ast, zRe, zIm, cRe, cIm);
+      return { value: r.v, dz: r.dz, dc: r.dc };
     },
   };
 }

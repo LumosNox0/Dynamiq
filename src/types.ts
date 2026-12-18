@@ -4,11 +4,12 @@ export type PresetId =
   | "burning_ship"
   | "tricorn"
   | "multibrot3"
+  | "celtic" | "magnet" | "phoenix" | "newton"
   | "custom";
 
-export type PaletteId = "cobalt" | "xaos" | "ember" | "glacier" | "viridis";
+export type PaletteId = "cobalt" | "xaos" | "ember" | "glacier" | "viridis" | "custom";
 
-export type OutcolorMode = "smooth" | "bands" | "binary" | "trap";
+export type OutcolorMode = "smooth" | "bands" | "binary" | "trap-min" | "trap-max" | "trap-mean" | "distance" | "angle";
 
 export type NavMode = "pan" | "zoom";
 
@@ -110,6 +111,42 @@ export const PRESET_META: Record<PresetId, PresetMeta> = {
     formulaDisplay: "z³ + c",
     defaultCenter: { re: 0, im: 0 },
     defaultSpan: 3.3,
+    defaultFlipIm: false,
+    degree: 3,
+  },
+  celtic: {
+    id: "celtic",
+    label: "Celtic",
+    formulaDisplay: "|Re(z²)| + i·Im(z²) + c",
+    defaultCenter: { re: -0.25, im: 0 },
+    defaultSpan: 3.8,
+    defaultFlipIm: false,
+    degree: 2,
+  },
+  magnet: {
+    id: "magnet",
+    label: "Magnet-like",
+    formulaDisplay: "((z²+c)²+c)/(2z+c)",
+    defaultCenter: { re: -0.5, im: 0 },
+    defaultSpan: 3.4,
+    defaultFlipIm: false,
+    degree: 4,
+  },
+  phoenix: {
+    id: "phoenix",
+    label: "Phoenix",
+    formulaDisplay: "z² + c + 0.5·zₙ₋₁",
+    defaultCenter: { re: -0.25, im: 0 },
+    defaultSpan: 3.8,
+    defaultFlipIm: false,
+    degree: 2,
+  },
+  newton: {
+    id: "newton",
+    label: "Newton",
+    formulaDisplay: "z − (z³−c)/(3z²)",
+    defaultCenter: { re: 0, im: 0 },
+    defaultSpan: 3.2,
     defaultFlipIm: false,
     degree: 3,
   },
@@ -406,6 +443,254 @@ export const PRESET_BOOKMARKS: Record<Exclude<PresetId, "custom">, Bookmark[]> =
       maxIter: 320,
     },
   ],
+  celtic: [
+    {
+      id: "ce_full",
+      label: "Full Celtic",
+      preset: "celtic",
+      centerRe: -0.25,
+      centerIm: 0.0,
+      span: 3.8,
+      palette: "cobalt",
+      maxIter: 256,
+    },
+    {
+      id: "ce_east_cusp",
+      label: "East Cusp",
+      preset: "celtic",
+      centerRe: 0.45,
+      centerIm: 0.0,
+      span: 0.6,
+      palette: "xaos",
+      maxIter: 320,
+    },
+    {
+      id: "ce_west_tip",
+      label: "West Tip",
+      preset: "celtic",
+      centerRe: -1.7,
+      centerIm: 0.0,
+      span: 0.5,
+      palette: "ember",
+      maxIter: 320,
+    },
+    {
+      id: "ce_ne_horn",
+      label: "NE Horn",
+      preset: "celtic",
+      centerRe: 0.6,
+      centerIm: 1.1,
+      span: 0.4,
+      palette: "viridis",
+      maxIter: 320,
+    },
+    {
+      id: "ce_inner_cusp",
+      label: "Inner Cusp",
+      preset: "celtic",
+      centerRe: 0.28,
+      centerIm: 0.4,
+      span: 0.35,
+      palette: "cobalt",
+      maxIter: 320,
+    },
+    {
+      id: "ce_west_ridge",
+      label: "West Ridge",
+      preset: "celtic",
+      centerRe: -1.05,
+      centerIm: -0.15,
+      span: 0.35,
+      palette: "glacier",
+      maxIter: 320,
+    },
+  ],
+  magnet: [
+    {
+      id: "mg_full",
+      label: "Full Magnet",
+      preset: "magnet",
+      centerRe: -0.5,
+      centerIm: 0.0,
+      span: 3.4,
+      palette: "cobalt",
+      maxIter: 256,
+    },
+    {
+      id: "mg_east_cusp",
+      label: "East Cusp",
+      preset: "magnet",
+      centerRe: 0.45,
+      centerIm: 0.0,
+      span: 0.6,
+      palette: "xaos",
+      maxIter: 320,
+    },
+    {
+      id: "mg_west_tip",
+      label: "West Tip",
+      preset: "magnet",
+      centerRe: -1.7,
+      centerIm: 0.0,
+      span: 0.5,
+      palette: "ember",
+      maxIter: 320,
+    },
+    {
+      id: "mg_ne",
+      label: "NE Filament",
+      preset: "magnet",
+      centerRe: 0.6,
+      centerIm: 1.0,
+      span: 0.4,
+      palette: "viridis",
+      maxIter: 320,
+    },
+    {
+      id: "mg_sw",
+      label: "SW Filament",
+      preset: "magnet",
+      centerRe: -0.6,
+      centerIm: -1.0,
+      span: 0.4,
+      palette: "glacier",
+      maxIter: 320,
+    },
+    {
+      id: "mg_center",
+      label: "Center",
+      preset: "magnet",
+      centerRe: -0.5,
+      centerIm: 0.0,
+      span: 0.5,
+      palette: "xaos",
+      maxIter: 320,
+    },
+  ],
+  phoenix: [
+    {
+      id: "px_full",
+      label: "Full Phoenix",
+      preset: "phoenix",
+      centerRe: -0.25,
+      centerIm: 0.0,
+      span: 3.8,
+      palette: "ember",
+      maxIter: 256,
+    },
+    {
+      id: "px_flame",
+      label: "Flame",
+      preset: "phoenix",
+      centerRe: -0.5,
+      centerIm: 0.3,
+      span: 0.5,
+      palette: "ember",
+      maxIter: 320,
+    },
+    {
+      id: "px_wing",
+      label: "Wing",
+      preset: "phoenix",
+      centerRe: 0.4,
+      centerIm: 0.5,
+      span: 0.45,
+      palette: "xaos",
+      maxIter: 320,
+    },
+    {
+      id: "px_core",
+      label: "Core",
+      preset: "phoenix",
+      centerRe: -0.25,
+      centerIm: 0.0,
+      span: 0.4,
+      palette: "viridis",
+      maxIter: 320,
+    },
+    {
+      id: "px_edge",
+      label: "Edge",
+      preset: "phoenix",
+      centerRe: -1.2,
+      centerIm: -0.3,
+      span: 0.5,
+      palette: "cobalt",
+      maxIter: 320,
+    },
+    {
+      id: "px_tail",
+      label: "Tail",
+      preset: "phoenix",
+      centerRe: 0.2,
+      centerIm: -0.8,
+      span: 0.5,
+      palette: "glacier",
+      maxIter: 320,
+    },
+  ],
+  newton: [
+    {
+      id: "nw_full",
+      label: "Full Newton",
+      preset: "newton",
+      centerRe: 0.0,
+      centerIm: 0.0,
+      span: 3.2,
+      palette: "xaos",
+      maxIter: 256,
+    },
+    {
+      id: "nw_root1",
+      label: "Root 1",
+      preset: "newton",
+      centerRe: 1.0,
+      centerIm: 0.0,
+      span: 0.4,
+      palette: "cobalt",
+      maxIter: 320,
+    },
+    {
+      id: "nw_root_w",
+      label: "Root ω",
+      preset: "newton",
+      centerRe: -0.5,
+      centerIm: 0.866,
+      span: 0.4,
+      palette: "ember",
+      maxIter: 320,
+    },
+    {
+      id: "nw_root_w2",
+      label: "Root ω²",
+      preset: "newton",
+      centerRe: -0.5,
+      centerIm: -0.866,
+      span: 0.4,
+      palette: "viridis",
+      maxIter: 320,
+    },
+    {
+      id: "nw_boundary",
+      label: "Basin Boundary",
+      preset: "newton",
+      centerRe: 0.0,
+      centerIm: 0.0,
+      span: 0.8,
+      palette: "xaos",
+      maxIter: 360,
+    },
+    {
+      id: "nw_center",
+      label: "Center",
+      preset: "newton",
+      centerRe: 0.0,
+      centerIm: 0.0,
+      span: 0.3,
+      palette: "glacier",
+      maxIter: 360,
+    },
+  ],
   multibrot3: [
     {
       id: "mb3_full",
@@ -469,3 +754,45 @@ export const PRESET_BOOKMARKS: Record<Exclude<PresetId, "custom">, Bookmark[]> =
     },
   ],
 };
+
+export interface JuliaPreset {
+  id: string;
+  label: string;
+  re: number;
+  im: number;
+}
+
+export const JULIA_PRESETS: JuliaPreset[] = [
+  { id: "spiral", label: "Spiral", re: -0.745, im: 0.186 },
+  { id: "rabbit", label: "Douady Rabbit", re: -0.123, im: 0.745 },
+  { id: "dragon", label: "Dragon", re: -0.8, im: 0.156 },
+  { id: "siegel", label: "Siegel Disk", re: -0.390541, im: -0.586788 },
+  { id: "san_marco", label: "San Marco", re: -0.75, im: 0 },
+  { id: "dendrite", label: "Dendrite", re: 0, im: 1 },
+  { id: "galaxy", label: "Galaxy", re: -0.7269, im: 0.1889 },
+  { id: "feather", label: "Feather", re: -0.4, im: 0.6 },
+  { id: "airplane", label: "Airplane", re: -0.743643887, im: 0.131825904 },
+];
+
+export interface SavedView {
+  id: string;
+  name: string;
+  createdAt: number;
+  preset: PresetId;
+  formula: string;
+  customSeedMode: CustomSeedMode;
+  customZ0Re: number;
+  customZ0Im: number;
+  juliaRe: number;
+  juliaIm: number;
+  maxIter: number;
+  bailoutRadius: number;
+  outcolorMode: OutcolorMode;
+  flipIm: boolean;
+  palette: PaletteId;
+  centerRe: number;
+  centerIm: number;
+  span: number;
+  customPalette?: import("./palettes").PaletteDef;
+  colorPhase?: number;
+}
