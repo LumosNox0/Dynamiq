@@ -82,11 +82,33 @@ export const PALETTES: PaletteDef[] = [
   },
 ];
 
-const PALETTE_MAP: Record<PaletteId, PaletteDef> = Object.fromEntries(
-  PALETTES.map((p) => [p.id, p]),
-) as Record<PaletteId, PaletteDef>;
+const STORAGE_KEY = "dynamiq.customPalette.v1";
+function defaultCustom(): PaletteDef { return { ...PALETTES[0], id: "custom", name: "Custom", stops: PALETTES[0].stops.map(s => ({...s})), interior: [...PALETTES[0].interior] }; }
+export function validatePaletteJson(value: unknown): PaletteDef {
+  if (!value || typeof value !== "object") throw new Error("Expected a palette object.");
+  const p = value as PaletteDef;
+  if (!Array.isArray(p.stops) || p.stops.length < 2 || p.stops.length > 16 || !Array.isArray(p.interior) || p.interior.length !== 3) throw new Error("A palette needs 2–16 stops and three interior color values.");
+  const channel = (n: number) => { if (typeof n !== "number" || !Number.isFinite(n) || n < 0 || n > 255) throw new Error("Color channels must be between 0 and 255."); return Math.round(n); };
+  const stops = p.stops.map(s => { if (!s || typeof s.t !== "number" || !Number.isFinite(s.t) || s.t < 0 || s.t > 1) throw new Error("Stop positions must be between 0 and 1."); return {t:s.t,r:channel(s.r),g:channel(s.g),b:channel(s.b)}; }).sort((a,b)=>a.t-b.t);
+  if (stops[0].t !== 0 || stops[stops.length-1].t !== 1 || stops.some((s,i)=>i>0 && s.t === stops[i-1].t)) throw new Error("Stops must have unique positions including 0 and 1.");
+  return {id:"custom", name: typeof p.name === "string" ? p.name.slice(0,40) : "Custom", stops, interior: [channel(p.interior[0]),channel(p.interior[1]),channel(p.interior[2])]};
+}
+let customPalette = defaultCustom();
+try { const raw = localStorage.getItem(STORAGE_KEY); if (raw) customPalette = validatePaletteJson(JSON.parse(raw)); } catch { /* unavailable or invalid */ }
+export function getCustomPalette(): PaletteDef { return structuredClone(customPalette); }
+export function setCustomPalette(p: PaletteDef): void { customPalette = validatePaletteJson(p); try { localStorage.setItem(STORAGE_KEY, JSON.stringify(customPalette)); } catch { /* unavailable */ } }
+export function resetCustomPalette(): void { setCustomPalette(defaultCustom()); }
+export function randomizeCustomPalette(): void { const p=defaultCustom(); p.name="Random palette"; p.stops=p.stops.map(s=>({...s,r:Math.floor(Math.random()*256),g:Math.floor(Math.random()*256),b:Math.floor(Math.random()*256)})); setCustomPalette(p); }
+export function getAllPalettes(): PaletteDef[] { return [...PALETTES, customPalette]; }
+
+const PALETTE_MAP: Record<Exclude<PaletteId, "custom">, PaletteDef> =
+  Object.fromEntries(PALETTES.map((p) => [p.id, p])) as Record<
+    Exclude<PaletteId, "custom">,
+    PaletteDef
+  >;
 
 export function getPalette(id: PaletteId): PaletteDef {
+  if (id === "custom") return customPalette;
   return PALETTE_MAP[id];
 }
 

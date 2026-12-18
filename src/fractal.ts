@@ -22,7 +22,13 @@ export interface EscapeField {
   flipIm: boolean;
   iter: Int32Array;
   mu: Float32Array;
-  trap: Float32Array;
+  trapMin: Float32Array;
+  trapMax: Float32Array;
+  trapMean: Float32Array;
+  // Escape angle normalized to [0, 1): (atan2(Im z, Re z) / 2π + 1) % 1 at escape
+  angle: Float32Array;
+  // Distance estimate to the set boundary (0 when unavailable, e.g. interior)
+  dist: Float32Array;
   // Encoded final sign: 1 when final Im >= 0, 0 when < 0 (used by XaoS binary decomposition)
   sign: Uint8Array;
 }
@@ -38,12 +44,16 @@ function getLut(id: RenderParams["palette"]): Uint8ClampedArray {
   return cached;
 }
 
+export function clearPaletteCache(): void { lutCache.clear(); }
+
 function stepBuiltin(
   preset: RenderParams["preset"],
   zr: number,
   zi: number,
   cr: number,
   ci: number,
+  prevR = zr,
+  prevI = zi,
 ): [number, number] {
   switch (preset) {
     case "mandelbrot":
@@ -61,6 +71,10 @@ function stepBuiltin(
       const i2 = zi * zi;
       return [zr * (r2 - 3 * i2) + cr, zi * (3 * r2 - i2) + ci];
     }
+    case "celtic": return [Math.abs(zr*zr-zi*zi)+cr, 2*zr*zi+ci];
+    case "phoenix": return [zr*zr-zi*zi+cr+0.5*prevR, 2*zr*zi+ci+0.5*prevI];
+    case "magnet": { const ur=zr*zr-zi*zi+cr, ui=2*zr*zi+ci, vr=ur*ur-ui*ui+cr, vi=2*ur*ui+ci, wr=2*zr+cr, wi=2*zi+ci, d=wr*wr+wi*wi; return [(vr*wr+vi*wi)/d,(vi*wr-vr*wi)/d]; }
+    case "newton": { const ar=zr*zr-zi*zi, ai=2*zr*zi, nr=2*(ar*zr-ai*zi)+cr, ni=2*(ar*zi+ai*zr)+ci, dr=3*ar, di=3*ai, d=dr*dr+di*di; return [(nr*dr+ni*di)/d,(ni*dr-nr*di)/d]; }
     case "custom":
       return [zr * zr - zi * zi + cr, 2 * zr * zi + ci];
   }
@@ -133,7 +147,11 @@ export function renderEscapeField(
 
   const iterBuf = new Int32Array(total);
   const muBuf = new Float32Array(total);
-  const trapBuf = new Float32Array(total);
+  const trapMinBuf = new Float32Array(total);
+  const trapMaxBuf = new Float32Array(total);
+  const trapMeanBuf = new Float32Array(total);
+  const angleBuf = new Float32Array(total);
+  const distBuf = new Float32Array(total);
   const signBuf = new Uint8Array(total);
   const computed = enableSolidGuess ? new Uint8Array(total) : null;
 
@@ -177,6 +195,10 @@ export function renderEscapeField(
     } else if (customSeed) {
       zr = customSeed.useC ? planeRe : customSeed.z0Re;
       zi = customSeed.useC ? planeIm : customSeed.z0Im;
+    } else if (preset === "newton") {
+      // Newton iteration divides by z^2, so z0 = 0 would be an immediate pole
+      zr = 1;
+      zi = 0;
     } else {
       zr = 0;
       zi = 0;
@@ -186,61 +208,255 @@ export function renderEscapeField(
 
     let iter = 0;
     let magSq = zr * zr + zi * zi;
-    let minTrapSq = Infinity;
+    let minMag = Infinity;
+    let maxMag = 0;
+    let sumMag = 0;
+    let magCount = 0;
+    // Derivative d = dz_n/dc (Mandelbrot-like) or dz_n/dz0 (Julia-like) for distance estimation
+    let derivR = isJulia || (customSeed?.useC ?? false) ? 1 : 0;
+    let derivI = 0;
+    let prevR = zr;
+    let prevI = zi;
+    let prevDerivR = derivR;
+    let prevDerivI = derivI;
+    let converged = false;
+
+    const trackMag = () => {
+      const m = Math.sqrt(magSq);
+      if (Number.isFinite(m)) {
+        if (m < minMag) minMag = m;
+        if (m > maxMag) maxMag = m;
+        sumMag += m;
+        magCount++;
+      }
+    };
 
     if (preset === "mandelbrot" || preset === "julia") {
       while (iter < maxIter && magSq <= bailoutSq) {
+        const oldR = zr;
+        const oldI = zi;
+        const oldDR = derivR;
+        const oldDI = derivI;
         const nextRe = zr * zr - zi * zi + cr;
         zi = 2 * zr * zi + ci;
         zr = nextRe;
+        // d' = 2z*d (+ 1 for Mandelbrot-like where c varies)
+        derivR = 2 * oldR * oldDR - 2 * oldI * oldDI + (isJulia ? 0 : 1);
+        derivI = 2 * oldR * oldDI + 2 * oldI * oldDR;
         magSq = zr * zr + zi * zi;
-        if (magSq < minTrapSq) minTrapSq = magSq;
+        trackMag();
         iter++;
       }
     } else if (preset === "burning_ship") {
       while (iter < maxIter && magSq <= bailoutSq) {
         const ax = zr < 0 ? -zr : zr;
         const ay = zi < 0 ? -zi : zi;
+        const oldDR = derivR;
+        const oldDI = derivI;
         zr = ax * ax - ay * ay + cr;
         zi = 2 * ax * ay + ci;
+        // Approximate holomorphic derivative f' ≈ 2w with w = |Re z| + i|Im z|
+        derivR = 2 * ax * oldDR - 2 * ay * oldDI + 1;
+        derivI = 2 * ax * oldDI + 2 * ay * oldDR;
         magSq = zr * zr + zi * zi;
-        if (magSq < minTrapSq) minTrapSq = magSq;
+        trackMag();
         iter++;
       }
     } else if (preset === "tricorn") {
       while (iter < maxIter && magSq <= bailoutSq) {
+        const oldR = zr;
+        const oldI = zi;
+        const oldDR = derivR;
+        const oldDI = derivI;
         const nextRe = zr * zr - zi * zi + cr;
         zi = -2 * zr * zi + ci;
         zr = nextRe;
+        // d' = 2*conj(z)*conj(d) + 1 (anti-holomorphic chain rule)
+        derivR = 2 * (oldR * oldDR - oldI * oldDI) + 1;
+        derivI = -2 * (oldR * oldDI + oldI * oldDR);
         magSq = zr * zr + zi * zi;
-        if (magSq < minTrapSq) minTrapSq = magSq;
+        trackMag();
         iter++;
       }
     } else if (preset === "multibrot3") {
       while (iter < maxIter && magSq <= bailoutSq) {
+        const oldR = zr;
+        const oldI = zi;
+        const oldDR = derivR;
+        const oldDI = derivI;
         const r2 = zr * zr;
         const i2 = zi * zi;
         const nextRe = zr * (r2 - 3 * i2) + cr;
         zi = zi * (3 * r2 - i2) + ci;
         zr = nextRe;
+        // f' = 3z^2
+        const z2r = r2 - i2;
+        const z2i = 2 * oldR * oldI;
+        derivR = 3 * (z2r * oldDR - z2i * oldDI) + 1;
+        derivI = 3 * (z2r * oldDI + z2i * oldDR);
         magSq = zr * zr + zi * zi;
-        if (magSq < minTrapSq) minTrapSq = magSq;
+        trackMag();
         iter++;
       }
-    } else if (isCustom) {
-      while (iter < maxIter && Number.isFinite(magSq) && magSq <= bailoutSq) {
-        const [nextRe, nextIm] = compiledFormula.eval(zr, zi, cr, ci);
-        zr = nextRe;
-        zi = nextIm;
+    } else if (preset === "celtic") {
+      while (iter < maxIter && magSq <= bailoutSq) {
+        const oldR = zr;
+        const oldI = zi;
+        const oldDR = derivR;
+        const oldDI = derivI;
+        zr = Math.abs(oldR * oldR - oldI * oldI) + cr;
+        zi = 2 * oldR * oldI + ci;
+        // Approximate derivative for a non-holomorphic map.
+        derivR = 2 * (oldR * oldDR - oldI * oldDI) + 1;
+        derivI = 2 * (oldR * oldDI + oldI * oldDR);
         magSq = zr * zr + zi * zi;
-        if (magSq < minTrapSq) minTrapSq = magSq;
+        trackMag();
+        iter++;
+      }
+    } else if (preset === "magnet") {
+      while (iter < maxIter && Number.isFinite(magSq) && magSq <= bailoutSq) {
+        const oldR = zr;
+        const oldI = zi;
+        const oldDR = derivR;
+        const oldDI = derivI;
+        const ur = zr * zr - zi * zi + cr;
+        const ui = 2 * zr * zi + ci;
+        const vr = ur * ur - ui * ui + cr;
+        const vi = 2 * ur * ui + ci;
+        const wr = 2 * zr + cr;
+        const wi = 2 * zi + ci;
+        const denom = wr * wr + wi * wi;
+        if (denom === 0) break;
+        zr = (vr * wr + vi * wi) / denom;
+        zi = (vi * wr - vr * wi) / denom;
+        // fz = (vz*w - v*wz)/w^2, fc = (vc*w - v*wc)/w^2 with vz = 4u*z, wz = 2, vc = 2u+1, wc = 1
+        const vzr = 4 * (ur * oldR - ui * oldI);
+        const vzi = 4 * (ur * oldI + ui * oldR);
+        const vcr = 2 * ur + 1;
+        const vci = 2 * ui;
+        const fzr = (vzr * wr - vr * 2 + vzi * wi) / denom;
+        const fzi = (vzi * wr - vi * 2 - vzr * wi) / denom;
+        const fcr = (vcr * wr - vr + vci * wi) / denom;
+        const fci = (vci * wr - vi - vcr * wi) / denom;
+        derivR = fzr * oldDR - fzi * oldDI + fcr;
+        derivI = fzr * oldDI + fzi * oldDR + fci;
+        magSq = zr * zr + zi * zi;
+        trackMag();
+        iter++;
+      }
+    } else if (preset === "phoenix") {
+      while (iter < maxIter && magSq <= bailoutSq) {
+        const oldR = zr;
+        const oldI = zi;
+        const oldDR = derivR;
+        const oldDI = derivI;
+        const oldPrevDR = prevDerivR;
+        const oldPrevDI = prevDerivI;
+        const nextRe = zr * zr - zi * zi + cr + 0.5 * prevR;
+        zi = 2 * zr * zi + ci + 0.5 * prevI;
+        zr = nextRe;
+        // d' = 2z*d + 1 + 0.5*prevD
+        derivR = 2 * oldR * oldDR - 2 * oldI * oldDI + 1 + 0.5 * oldPrevDR;
+        derivI = 2 * oldR * oldDI + 2 * oldI * oldDR + 0.5 * oldPrevDI;
+        prevR = oldR;
+        prevI = oldI;
+        prevDerivR = oldDR;
+        prevDerivI = oldDI;
+        magSq = zr * zr + zi * zi;
+        trackMag();
+        iter++;
+      }
+    } else if (preset === "newton") {
+      while (iter < maxIter && Number.isFinite(magSq) && magSq <= bailoutSq) {
+        const oldR = zr;
+        const oldI = zi;
+        const oldDR = derivR;
+        const oldDI = derivI;
+        const z2r = zr * zr - zi * zi;
+        const z2i = 2 * zr * zi;
+        const z3r = z2r * zr - z2i * zi;
+        const z3i = z2r * zi + z2i * zr;
+        const nr = 2 * z3r + cr;
+        const ni = 2 * z3i + ci;
+        const dr = 3 * z2r;
+        const di = 3 * z2i;
+        const denom = dr * dr + di * di;
+        if (denom === 0) break;
+        zr = (nr * dr + ni * di) / denom;
+        zi = (ni * dr - nr * di) / denom;
+        // fz = (2/3)(1 - c/z^3), fc = 1/(3z^2)
+        const z3Denom = z3r * z3r + z3i * z3i;
+        let fzr = 0;
+        let fzi = 0;
+        let fcr = 0;
+        let fci = 0;
+        if (z3Denom > 0) {
+          const cOverZ3r = (cr * z3r + ci * z3i) / z3Denom;
+          const cOverZ3i = (ci * z3r - cr * z3i) / z3Denom;
+          fzr = (2 / 3) * (1 - cOverZ3r);
+          fzi = -(2 / 3) * cOverZ3i;
+        }
+        const z2Denom = z2r * z2r + z2i * z2i;
+        if (z2Denom > 0) {
+          fcr = (3 * z2r) / (9 * z2Denom);
+          fci = (-3 * z2i) / (9 * z2Denom);
+        }
+        derivR = fzr * oldDR - fzi * oldDI + fcr;
+        derivI = fzr * oldDI + fzi * oldDR + fci;
+        magSq = zr * zr + zi * zi;
+        trackMag();
+        iter++;
+        // Convergence to a root counts as escape with iteration = steps to converge
+        const fR = zr * zr * zr - 3 * zr * zi * zi - cr;
+        const fI = 3 * zr * zr * zi - zi * zi * zi - ci;
+        const deltaR = zr - oldR;
+        const deltaI = zi - oldI;
+        if (fR * fR + fI * fI < 1e-12 || deltaR * deltaR + deltaI * deltaI < 1e-14) {
+          converged = true;
+          break;
+        }
+      }
+    } else if (isCustom && compiledFormula) {
+      while (iter < maxIter && Number.isFinite(magSq) && magSq <= bailoutSq) {
+        const oldDR = derivR;
+        const oldDI = derivI;
+        const value = compiledFormula.eval(zr, zi, cr, ci);
+        if (params.outcolorMode === "distance") {
+          const { dz, dc } = compiledFormula.evalWithDerivatives(zr, zi, cr, ci);
+          derivR = dz[0] * oldDR - dz[1] * oldDI + dc[0];
+          derivI = dz[0] * oldDI + dz[1] * oldDR + dc[1];
+        }
+        zr = value[0];
+        zi = value[1];
+        magSq = zr * zr + zi * zi;
+        trackMag();
         iter++;
       }
     }
 
     iterBuf[idx] = iter;
-    trapBuf[idx] = Number.isFinite(minTrapSq) ? Math.sqrt(minTrapSq) : 0;
+    trapMinBuf[idx] = Number.isFinite(minMag) ? minMag : 0;
+    trapMaxBuf[idx] = maxMag;
+    trapMeanBuf[idx] = magCount > 0 ? sumMag / magCount : 0;
     signBuf[idx] = zi >= 0 ? 1 : 0;
+
+    if (iter < maxIter && Number.isFinite(zr) && Number.isFinite(zi)) {
+      angleBuf[idx] = ((Math.atan2(zi, zr) / (Math.PI * 2)) % 1 + 1) % 1;
+    } else {
+      angleBuf[idx] = 0;
+    }
+
+    if (iter < maxIter && !converged && Number.isFinite(magSq) && magSq > 1) {
+      const derivMag = Math.hypot(derivR, derivI);
+      if (Number.isFinite(derivMag) && derivMag > 0) {
+        const mag = Math.sqrt(magSq);
+        distBuf[idx] = (mag * Math.log(mag)) / derivMag;
+      } else {
+        distBuf[idx] = 0;
+      }
+    } else {
+      distBuf[idx] = 0;
+    }
 
     if (iter >= maxIter) {
       muBuf[idx] = maxIter;
@@ -303,14 +519,21 @@ export function renderEscapeField(
             }
           }
           if (crossInterior) {
-            const centerTrap = trapBuf[midY * safeW + midX];
+            const centerIdx = midY * safeW + midX;
+            const centerTrapMin = trapMinBuf[centerIdx];
+            const centerTrapMax = trapMaxBuf[centerIdx];
+            const centerTrapMean = trapMeanBuf[centerIdx];
             for (let py = ty + 1; py < yEnd; py++) {
               let rowOff = py * safeW + tx + 1;
               for (let px = tx + 1; px < xEnd; px++, rowOff++) {
                 if (computed && computed[rowOff] === 1) continue;
                 iterBuf[rowOff] = maxIter;
                 muBuf[rowOff] = maxIter;
-                trapBuf[rowOff] = centerTrap;
+                trapMinBuf[rowOff] = centerTrapMin;
+                trapMaxBuf[rowOff] = centerTrapMax;
+                trapMeanBuf[rowOff] = centerTrapMean;
+                angleBuf[rowOff] = 0;
+                distBuf[rowOff] = 0;
                 signBuf[rowOff] = 0;
               }
             }
@@ -337,7 +560,11 @@ export function renderEscapeField(
     flipIm: params.flipIm,
     iter: iterBuf,
     mu: muBuf,
-    trap: trapBuf,
+    trapMin: trapMinBuf,
+    trapMax: trapMaxBuf,
+    trapMean: trapMeanBuf,
+    angle: angleBuf,
+    dist: distBuf,
     sign: signBuf,
   };
 }
@@ -348,20 +575,28 @@ export function colorizeEscapeField(
   outcolorMode: RenderParams["outcolorMode"],
   colorPhase = 0,
 ): ImageData {
-  const { width, height, maxIter, iter, mu, trap, sign } = field;
+  const { width, height, maxIter, iter, mu, trapMin, trapMax, trapMean, angle, dist, sign } = field;
   const total = width * height;
   const data = new Uint8ClampedArray(total * 4);
   const lut = getLut(paletteId);
   const interior = getPalette(paletteId).interior;
   const phase = ((colorPhase % 1) + 1) % 1;
 
+  const trapValue = (i: number): number => {
+    if (outcolorMode === "trap-max") return trapMax[i];
+    if (outcolorMode === "trap-mean") return trapMean[i];
+    return trapMin[i];
+  };
+  const isTrapMode =
+    outcolorMode === "trap-min" || outcolorMode === "trap-max" || outcolorMode === "trap-mean";
+
   let offset = 0;
   for (let i = 0; i < total; i++) {
     const it = iter[i];
     if (it >= maxIter) {
-      if (outcolorMode === "trap") {
+      if (isTrapMode) {
         // Reveal subtle internal orbit-trap contours inside bounded basins
-        const tVal = (Math.log1p(trap[i] * 8) * 0.45 + phase) % 1;
+        const tVal = (Math.log1p(trapValue(i) * 8) * 0.45 + phase) % 1;
         const idx = Math.floor(tVal * (LUT_SIZE - 1)) * 3;
         data[offset] = Math.round(lut[idx] * 0.55);
         data[offset + 1] = Math.round(lut[idx + 1] * 0.55);
@@ -392,8 +627,18 @@ export function colorizeEscapeField(
       data[offset + 3] = 255;
       offset += 4;
       continue;
+    } else if (outcolorMode === "distance") {
+      const d = dist[i];
+      if (Number.isFinite(d) && d > 0) {
+        // Log-distance shading: near-boundary pixels (tiny DE) glow, far pixels settle
+        val = (Math.log(Math.max(d, 1e-9)) + 4.5) * 0.14 + phase;
+      } else {
+        val = mu[i] * 0.032 + phase;
+      }
+    } else if (outcolorMode === "angle") {
+      val = angle[i] + mu[i] * 0.004 + phase;
     } else {
-      val = Math.log1p(trap[i] * 12) * 0.36 + mu[i] * 0.008 + phase;
+      val = Math.log1p(trapValue(i) * 12) * 0.36 + mu[i] * 0.008 + phase;
     }
 
     const wrapped = ((val % 1) + 1) % 1;
@@ -463,6 +708,67 @@ export function renderJuliaPreview(
           zr = nr;
           magSq = zr * zr + zi * zi;
           iter++;
+        }
+      } else if (sourcePreset === "celtic") {
+        while (iter < maxIter && magSq <= bailoutSq) {
+          const oldR = zr, oldI = zi;
+          zr = Math.abs(oldR * oldR - oldI * oldI) + cRe;
+          zi = 2 * oldR * oldI + cIm;
+          magSq = zr * zr + zi * zi;
+          iter++;
+        }
+      } else if (sourcePreset === "magnet") {
+        while (iter < maxIter && Number.isFinite(magSq) && magSq <= bailoutSq) {
+          const ur = zr * zr - zi * zi + cRe;
+          const ui = 2 * zr * zi + cIm;
+          const vr = ur * ur - ui * ui + cRe;
+          const vi = 2 * ur * ui + cIm;
+          const wr = 2 * zr + cRe;
+          const wi = 2 * zi + cIm;
+          const denom = wr * wr + wi * wi;
+          if (denom === 0) break;
+          zr = (vr * wr + vi * wi) / denom;
+          zi = (vi * wr - vr * wi) / denom;
+          magSq = zr * zr + zi * zi;
+          iter++;
+        }
+      } else if (sourcePreset === "phoenix") {
+        let prevR = zr;
+        let prevI = zi;
+        while (iter < maxIter && magSq <= bailoutSq) {
+          const oldR = zr;
+          const oldI = zi;
+          const nr = zr * zr - zi * zi + cRe + 0.5 * prevR;
+          zi = 2 * zr * zi + cIm + 0.5 * prevI;
+          zr = nr;
+          prevR = oldR;
+          prevI = oldI;
+          magSq = zr * zr + zi * zi;
+          iter++;
+        }
+      } else if (sourcePreset === "newton") {
+        while (iter < maxIter && Number.isFinite(magSq) && magSq <= bailoutSq) {
+          const oldR = zr;
+          const oldI = zi;
+          const z2r = zr * zr - zi * zi;
+          const z2i = 2 * zr * zi;
+          const z3r = z2r * zr - z2i * zi;
+          const z3i = z2r * zi + z2i * zr;
+          const nr = 2 * z3r + cRe;
+          const ni = 2 * z3i + cIm;
+          const dr = 3 * z2r;
+          const di = 3 * z2i;
+          const denom = dr * dr + di * di;
+          if (denom === 0) break;
+          zr = (nr * dr + ni * di) / denom;
+          zi = (ni * dr - nr * di) / denom;
+          magSq = zr * zr + zi * zi;
+          iter++;
+          const fR = zr * zr * zr - 3 * zr * zi * zi - cRe;
+          const fI = 3 * zr * zr * zi - zi * zi * zi - cIm;
+          const deltaR = zr - oldR;
+          const deltaI = zi - oldI;
+          if (fR * fR + fI * fI < 1e-12 || deltaR * deltaR + deltaI * deltaI < 1e-14) break;
         }
       } else {
         while (iter < maxIter && magSq <= bailoutSq) {
@@ -714,6 +1020,8 @@ export function computeOrbitWeb(
   const points: ComplexPoint[] = [{ re: z0.re, im: z0.im }];
   let zr = z0.re;
   let zi = z0.im;
+  let prevR = z0.re;
+  let prevI = z0.im;
   let escaped = false;
   let escapeIter: number | null = null;
 
@@ -721,8 +1029,10 @@ export function computeOrbitWeb(
     const [nextRe, nextIm] =
       preset === "custom" && compiledFormula
         ? compiledFormula.eval(zr, zi, c.re, c.im)
-        : stepBuiltin(preset, zr, zi, c.re, c.im);
+        : stepBuiltin(preset, zr, zi, c.re, c.im, prevR, prevI);
 
+    prevR = zr;
+    prevI = zi;
     zr = nextRe;
     zi = nextIm;
     points.push({ re: zr, im: zi });

@@ -89,14 +89,14 @@
           <div class="section-head">
             <h2>Function</h2>
           </div>
-          <div class="preset-grid" role="group" aria-label="Formula presets">
-            <button type="button" class="chip active" data-preset="mandelbrot">Mandelbrot</button>
-            <button type="button" class="chip" data-preset="julia">Julia</button>
-            <button type="button" class="chip" data-preset="burning_ship">Burning Ship</button>
-            <button type="button" class="chip" data-preset="tricorn">Tricorn</button>
-            <button type="button" class="chip" data-preset="multibrot3">Multibrot z³</button>
-            <button type="button" class="chip" data-preset="custom">Custom</button>
-          </div>
+          <label class="select-label" for="preset-select">Preset</label>
+          <select id="preset-select" class="select-input">
+            <option value="mandelbrot">Mandelbrot</option><option value="julia">Julia</option>
+            <option value="burning_ship">Burning Ship</option><option value="tricorn">Tricorn</option>
+            <option value="multibrot3">Multibrot z³</option><option value="celtic">Celtic</option>
+            <option value="magnet">Magnet-like</option><option value="phoenix">Phoenix</option>
+            <option value="newton">Newton</option><option value="custom">Custom Expression</option>
+          </select>
 
           <div class="field-group" id="custom-formula-group" hidden>
             <div class="field-label-row">
@@ -118,13 +118,8 @@
               Vars: <code>z</code>, <code>c</code>, <code>i</code>, <code>pi</code>, <code>e</code> ·
               Fn: <code>sin</code>, <code>cos</code>, <code>exp</code>, <code>ln</code>, <code>conj</code>, <code>abs</code>, <code>re</code>, <code>im</code>
             </p>
-            <div class="sub-label">Initial z<sub>0</sub> Seed</div>
-            <div class="mode-grid" role="group" aria-label="Initial z0 seed mode">
-              <button type="button" class="mini-chip active" data-seed="auto" title="Uses z0 = 0 normally, switches to z0 = c if there is a singularity at z = 0">Auto</button>
-              <button type="button" class="mini-chip" data-seed="zero" title="Always start at z0 = 0">0</button>
-              <button type="button" class="mini-chip" data-seed="c" title="Start at z0 = c (pixel coordinate)">c</button>
-              <button type="button" class="mini-chip" data-seed="custom" title="Custom fixed z0 starting point">Custom</button>
-            </div>
+            <label class="select-label" for="seed-select">Initial z<sub>0</sub> Seed</label>
+            <select id="seed-select" class="select-input"><option value="auto">Auto (0, or c on pole)</option><option value="zero">0</option><option value="c">c (pixel coordinate)</option><option value="custom">Custom point</option></select>
             <div class="dual-inputs" id="custom-z0-group" hidden>
               <label>
                 <span>Re(z<sub>0</sub>)</span>
@@ -140,6 +135,10 @@
           </div>
 
           <div class="field-group" id="julia-group" hidden>
+            <label class="select-label" for="julia-preset-select">Julia Preset Library</label>
+            <select id="julia-preset-select" class="select-input" aria-label="Julia preset">
+              <option value="">Custom c…</option>
+            </select>
             <div class="sub-label">Julia Constant (c)</div>
             <div class="dual-inputs">
               <label>
@@ -211,13 +210,49 @@
           <div class="section-head">
             <h2>Color Mapping</h2>
           </div>
-          <div class="mode-grid" role="group" aria-label="Outcoloring mode">
-            <button type="button" class="mini-chip active" data-outcolor="smooth">Smooth</button>
-            <button type="button" class="mini-chip" data-outcolor="bands">Bands</button>
-            <button type="button" class="mini-chip" data-outcolor="binary">Binary</button>
-            <button type="button" class="mini-chip" data-outcolor="trap">Orbit Trap</button>
+          <label class="select-label" for="outcolor-select">Outcoloring</label>
+          <select id="outcolor-select" class="select-input" aria-label="Outcoloring mode">
+            <option value="smooth" selected>Smooth (mu)</option>
+            <option value="bands">Bands (iteration)</option>
+            <option value="binary">Binary (sign)</option>
+            <option value="distance">Distance Estimation</option>
+            <option value="angle">Escape Angle</option>
+            <option value="trap-min">Orbit Trap · Min</option>
+            <option value="trap-max">Orbit Trap · Max</option>
+            <option value="trap-mean">Orbit Trap · Mean</option>
+          </select>
+          <label class="select-label" for="palette-select">Palette</label>
+          <select id="palette-select" class="select-input" aria-label="Color palette"></select>
+          <div class="palette-preview" id="palette-preview" aria-hidden="true"></div>
+
+          <div class="field-group" id="palette-editor" hidden>
+            <div class="sub-label">Custom Palette Editor</div>
+            <label>
+              <span class="editor-label">Name</span>
+              <input id="palette-name" type="text" class="mono-input" maxlength="40" placeholder="My palette" />
+            </label>
+            <div id="palette-stops"></div>
+            <div class="action-row">
+              <button type="button" class="btn-secondary" id="palette-add-stop">+ Stop</button>
+              <button type="button" class="btn-secondary" id="palette-randomize">Randomize</button>
+              <button type="button" class="btn-secondary" id="palette-reset">Reset</button>
+            </div>
+            <div class="action-row">
+              <button type="button" class="btn-secondary" id="palette-export">Export JSON</button>
+              <button type="button" class="btn-secondary" id="palette-import-btn">Import</button>
+            </div>
+            <p class="hint" id="palette-export-status" role="status" hidden></p>
+            <textarea id="palette-export-text" class="mono-input palette-import" rows="5" aria-label="Exported palette JSON" readonly hidden></textarea>
+            <textarea
+              id="palette-import-text"
+              class="mono-input palette-import"
+              rows="3"
+              placeholder='Paste palette JSON here, then press Import…'
+              spellcheck="false"
+              hidden
+            ></textarea>
+            <p class="error-msg" id="palette-error" hidden></p>
           </div>
-          <div class="palette-list" id="palette-list" role="radiogroup" aria-label="Color palette"></div>
         </section>
 
         <section class="panel-section">
@@ -246,6 +281,27 @@
               <code id="orbit-steps">—</code>
             </div>
           </div>
+        </section>
+
+        <section class="panel-section">
+          <div class="section-head">
+            <h2>Share &amp; Saved Views</h2>
+          </div>
+          <button type="button" class="btn-secondary" id="copy-link">Copy Shareable Link</button>
+          <p class="hint" id="share-status" hidden></p>
+          <div class="inline-row">
+            <input
+              id="saved-name"
+              type="text"
+              class="mono-input"
+              placeholder="Name this view…"
+              maxlength="48"
+              spellcheck="false"
+            />
+            <button type="button" class="btn-secondary" id="save-view">Save</button>
+          </div>
+          <div class="saved-list" id="saved-list"></div>
+          <p class="hint" id="saved-hint" hidden></p>
         </section>
 
         <section class="panel-section panel-actions">
@@ -323,9 +379,12 @@
             </thead>
             <tbody>
               <tr><td><code>sin(w)</code>, <code>cos(w)</code>, <code>tan(w)</code></td><td>Complex trigonometric functions</td><td>Evaluated via hyperbolic identities</td></tr>
-              <tr><td><code>sinh(w)</code>, <code>cosh(w)</code></td><td>Complex hyperbolic sine &amp; cosine</td><td>Can grow fast — lower max iter if slow</td></tr>
+              <tr><td><code>sinh(w)</code>, <code>cosh(w)</code>, <code>tanh(w)</code></td><td>Complex hyperbolic sine &amp; cosine</td><td>Can grow fast — lower max iter if slow</td></tr>
               <tr><td><code>exp(w)</code></td><td>Exponential <em>e<sup>w</sup></em></td><td>Try <code>exp(z) + c</code></td></tr>
               <tr><td><code>ln(w)</code> / <code>log(w)</code></td><td>Principal natural logarithm</td><td>Returns NaN at <code>w = 0</code> (escapes)</td></tr>
+              <tr><td><code>arg(w)</code></td><td>Complex argument</td><td>Angle in radians</td></tr>
+              <tr><td><code>log10(w)</code></td><td>Base-10 complex logarithm</td><td>Principal branch</td></tr>
+              <tr><td><code>pow(w, v)</code></td><td>Complex power</td><td>Two arguments</td></tr>
               <tr><td><code>sqrt(w)</code></td><td>Principal square root</td><td>Non-negative real part</td></tr>
               <tr><td><code>abs(w)</code></td><td>Modulus |<em>w</em>| (real result)</td><td>Combine with <code>re</code>/<code>im</code> for Burning Ship</td></tr>
               <tr><td><code>conj(w)</code></td><td>Complex conjugate Re(<em>w</em>) − <em>i</em>·Im(<em>w</em>)</td><td><code>conj(z)^2 + c</code> produces Tricorn</td></tr>
@@ -364,6 +423,18 @@
             </button>
             <button type="button" class="example-card" data-example="z^-2 + c">
               <code>z^-2 + c</code><span>Inverse-Square Map (Auto z₀ = c)</span>
+            </button>
+            <button type="button" class="example-card" data-example="pow(z, 3) + c">
+              <code>pow(z, 3) + c</code><span>Power Function (Multibrot)</span>
+            </button>
+            <button type="button" class="example-card" data-example="sqrt(z) + c">
+              <code>sqrt(z) + c</code><span>Square-Root Map</span>
+            </button>
+            <button type="button" class="example-card" data-example="tanh(z) + c">
+              <code>tanh(z) + c</code><span>Hyperbolic Tangent Map</span>
+            </button>
+            <button type="button" class="example-card" data-example="abs(re(z^2)) + i*im(z^2) + c">
+              <code>abs(re(z^2)) + i*im(z^2) + c</code><span>Celtic (custom)</span>
             </button>
           </div>
         </div>
