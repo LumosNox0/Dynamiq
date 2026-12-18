@@ -6,6 +6,10 @@ try {
  globalThis.ImageData = class { constructor(data,width,height){this.data=data;this.width=width;this.height=height;} };
  for(const expr of ['z^2+c','pow(z,3)+c','tanh(z)+c','arg(z)+c','log10(z)+c','((z+1)^2)/(z)+c']) { let c=f.compileFormula(expr); let x=c.eval(.3,.2,-.4,.5); let y=c.evalWithDerivatives(.3,.2,-.4,.5).value; assert.ok(x.every(Number.isFinite),expr); assert.ok(x.every((n,i)=>Math.abs(n-y[i])<1e-9),expr); console.log(expr,x); }
  for(const bad of ['pow(z)','pow(z,2,3)','sin(z,2)']) assert.throws(()=>f.compileFormula(bad));
+ const { analyzeOrbit } = await v.ssrLoadModule('/src/analysis.ts');
+ const stats = analyzeOrbit({points:[{re:0,im:0},{re:3,im:4},{re:6,im:8}],escaped:true,escapeIter:2,source:'web'});
+ assert.equal(stats.minMagnitude,0); assert.equal(stats.maxMagnitude,10); assert.equal(stats.finalMagnitude,10); assert.equal(stats.lastStep,5);
+ assert.equal(analyzeOrbit({points:[{re:NaN,im:0}],escaped:true,escapeIter:1,source:'web'}).finalMagnitude,null);
  const base={preset:'mandelbrot',formula:'z^2+c',customSeedMode:'auto',customZ0Re:0,customZ0Im:0,juliaRe:-.745,juliaIm:.186,maxIter:64,bailoutRadius:4,outcolorMode:'smooth',flipIm:false,palette:'cobalt',view:{centerRe:0,centerIm:0,scale:4/64}};
  for (const preset of Object.keys(t.PRESET_META)) { const field=r.renderEscapeField(64,48,{...base,preset},f.compileFormula('z^2+c'),false); let u=new Set(field.iter).size; console.log(preset,'bands',u); assert.ok(u>2,preset); for (const mode of ['smooth','bands','binary','distance','angle','trap-min','trap-max','trap-mean']) {let image=r.colorizeEscapeField(field,'cobalt',mode); assert.equal(image.data.length,64*48*4); assert.ok(image.data.every(Number.isFinite));} }
  const a=r.renderEscapeField(64,48,{...base,preset:'mandelbrot'},null,false); const b=r.renderEscapeField(64,48,{...base,preset:'custom'},f.compileFormula('z^2+c'),false); assert.deepEqual(a.iter,b.iter); console.log('custom quadratic equals built-in');

@@ -1,4 +1,5 @@
-import { computeOrbit, fetchAppInfo } from "./bridge";
+import { analyzeOrbit } from "./analysis";
+import { computeOrbit, fetchAppInfo, isTauriRuntime, renderNativeField } from "./bridge";
 import { compileFormula, type CompiledFormula } from "./formula";
 import {
   clearPaletteCache,
@@ -127,6 +128,14 @@ const saveViewBtn = el<HTMLButtonElement>("save-view");
 const savedListEl = el<HTMLDivElement>("saved-list");
 const savedHint = el<HTMLParagraphElement>("saved-hint");
 
+const compareToggle = el<HTMLInputElement>("compare-toggle");
+const compareViewport = el<HTMLElement>("compare-viewport");
+const compareCanvas = el<HTMLCanvasElement>("compare-canvas");
+const comparePreset = el<HTMLSelectElement>("compare-preset");
+const comparePalette = el<HTMLSelectElement>("compare-palette");
+const compareLink = el<HTMLInputElement>("compare-link");
+const compareCopy = el<HTMLButtonElement>("compare-copy");
+
 const orbitToggle = el<HTMLInputElement>("orbit-toggle");
 const clearOrbitBtn = el<HTMLButtonElement>("clear-orbit");
 const orbitHint = el<HTMLParagraphElement>("orbit-hint");
@@ -134,6 +143,9 @@ const orbitCard = el<HTMLDivElement>("orbit-card");
 const orbitStart = el<HTMLElement>("orbit-start");
 const orbitState = el<HTMLElement>("orbit-state");
 const orbitSteps = el<HTMLElement>("orbit-steps");
+const orbitFinal = el<HTMLElement>("orbit-final");
+const orbitRange = el<HTMLElement>("orbit-range");
+const orbitDelta = el<HTMLElement>("orbit-delta");
 
 const zoomInBtn = el<HTMLButtonElement>("zoom-in");
 const zoomOutBtn = el<HTMLButtonElement>("zoom-out");
@@ -165,6 +177,34 @@ const state: RenderParams = {
     scale: baseScale,
   },
 };
+
+let compareState: RenderParams | null = null;
+let compareFormula: CompiledFormula | null = null;
+let compareTimer: number | null = null;
+let compareFromB = false;
+
+function renderComparison(): void {
+  if (!compareState || !compareToggle.checked) return;
+  const rect = compareViewport.getBoundingClientRect();
+  const w = Math.max(1, Math.floor(rect.width));
+  const h = Math.max(1, Math.floor(rect.height));
+  compareCanvas.width = w; compareCanvas.height = h;
+  const field = renderEscapeField(w, h, compareState, compareFormula, true);
+  compareCanvas.getContext("2d")!.putImageData(colorizeEscapeField(field, compareState.palette, compareState.outcolorMode, colorPhase), 0, 0);
+}
+function scheduleComparison(): void {
+  if (!compareToggle.checked || !compareState) return;
+  if (compareLink.checked && !compareFromB) compareState.view = { ...state.view };
+  if (compareTimer !== null) window.clearTimeout(compareTimer);
+  compareTimer = window.setTimeout(() => { compareTimer = null; renderComparison(); }, 100);
+}
+function copyToComparison(): void {
+  compareState = { ...state, view: { ...state.view } };
+  compareFormula = compiledFormula;
+  comparePreset.value = state.preset;
+  comparePalette.value = state.palette;
+  scheduleComparison();
+}
 
 let navMode: NavMode = "pan";
 let cycling = false;
@@ -616,7 +656,9 @@ function recolorOnly(): void {
   }
 }
 
-function computeAndDraw(resolutionFactor: number): void {
+let renderGeneration = 0;
+let cachedFieldIsNative = false;
+async function computeAndDraw(resolutionFactor: number): Promise<void> {
   const w = Math.max(1, Math.floor(viewportWidth * resolutionFactor));
   const h = Math.max(1, Math.floor(viewportHeight * resolutionFactor));
   const scaledView: ViewState = {
@@ -625,14 +667,18 @@ function computeAndDraw(resolutionFactor: number): void {
     scale: state.view.scale / resolutionFactor,
   };
 
-  cachedField = renderEscapeField(
-    w,
-    h,
-    { ...state, view: scaledView },
-    compiledFormula,
-    true,
-  );
-  cachedDisplayView = { ...state.view };
+  const generation = ++renderGeneration;
+  const params = { ...state, view: scaledView };
+  const displayView = { ...state.view };
+  const nativeSupported = isTauriRuntime() && resolutionFactor >= 1 &&
+    ["mandelbrot", "julia", "burning_ship", "tricorn", "multibrot3"].includes(params.preset) &&
+    ["smooth", "bands", "binary"].includes(params.outcolorMode);
+  const native = nativeSupported ? await renderNativeField(w, h, params) : null;
+  if (generation !== renderGeneration) return;
+  cachedFieldIsNative = native !== null;
+  cachedField = native ?? renderEscapeField(w, h, params, compiledFormula, true);
+  cachedDisplayView = displayView;
+  if (isTauriRuntime()) backendBadge.textContent = native ? "Rust render · f64" : "Web render · f64";
   paintField(cachedField);
   if (lastOrbitResult && orbitEnabled) {
     drawOrbitOverlay(lastOrbitResult);
@@ -640,6 +686,8 @@ function computeAndDraw(resolutionFactor: number): void {
 }
 
 function scheduleRender(interactive = false): void {
+  renderGeneration++;
+  scheduleComparison();
   syncHash();
   syncHud();
   if (interactive) {
@@ -780,8 +828,13 @@ async function updateOrbitAt(point: ComplexPoint): Promise<void> {
   orbitStart.textContent = formatComplex(point.re, point.im, 4);
   orbitState.textContent = result.escaped
     ? `Escaped (n = ${result.escapeIter})`
-    : `Bounded (≤ ${state.maxIter})`;
+    : `Not escaped (≤ ${state.maxIter})`;
   orbitSteps.textContent = `${result.points.length - 1} · ${result.source}`;
+  const stats = analyzeOrbit(result);
+  const format = (v: number | null) => v === null ? "—" : v.toPrecision(5);
+  orbitFinal.textContent = format(stats.finalMagnitude);
+  orbitRange.textContent = `${format(stats.minMagnitude)} / ${format(stats.maxMagnitude)}`;
+  orbitDelta.textContent = format(stats.lastStep);
 }
 
 function clearOrbitDisplay(): void {
@@ -862,6 +915,7 @@ function animationStep(now: number): void {
   }
 
   if (needsRender) {
+    scheduleComparison();
     syncHud();
     computeAndDraw(0.45);
   } else if (needsRecolor) {
@@ -950,10 +1004,12 @@ function setPalette(id: PaletteId): void {
 }
 
 function setOutcolorMode(mode: OutcolorMode): void {
+  renderGeneration++;
   state.outcolorMode = mode;
   outcolorSelect.value = mode;
   syncHash();
-  if (mode === "distance" && state.preset === "custom") scheduleRender(false);
+  if (isTauriRuntime() || (mode === "distance" && state.preset === "custom") ||
+      (cachedFieldIsNative && !["smooth", "bands", "binary"].includes(mode))) scheduleRender(false);
   else recolorOnly();
 }
 
@@ -1248,6 +1304,78 @@ function openHelpDialog(tabId?: string): void {
 }
 
 function wireEvents(): void {
+  for (const option of Array.from(presetSelect.options)) comparePreset.add(new Option(option.text, option.value));
+  for (const pal of getAllPalettes()) comparePalette.add(new Option(pal.name, pal.id));
+  compareToggle.addEventListener("change", () => {
+    compareViewport.hidden = !compareToggle.checked;
+    if (compareToggle.checked) copyToComparison();
+    else if (compareTimer !== null) { window.clearTimeout(compareTimer); compareTimer = null; }
+  });
+  compareCopy.addEventListener("click", copyToComparison);
+  compareLink.addEventListener("change", () => { if (compareLink.checked) scheduleComparison(); });
+  comparePreset.addEventListener("change", () => {
+    if (!compareState) return;
+    compareState.preset = comparePreset.value as PresetId;
+    if (!compareLink.checked) {
+      const meta = PRESET_META[compareState.preset];
+      compareState.view = { centerRe: meta.defaultCenter.re, centerIm: meta.defaultCenter.im, scale: meta.defaultSpan / Math.max(compareViewport.clientWidth, 1) };
+    }
+    compareState.flipIm = PRESET_META[compareState.preset].defaultFlipIm;
+    scheduleComparison();
+  });
+  comparePalette.addEventListener("change", () => { if (compareState) { compareState.palette = comparePalette.value as PaletteId; scheduleComparison(); } });
+  const updateAFromB = () => {
+    if (!compareState || !compareLink.checked) return;
+    state.view = { ...compareState.view }; compareFromB = true; scheduleRender(true); compareFromB = false;
+  };
+  compareViewport.addEventListener("wheel", e => {
+    if ((e.target as HTMLElement).closest(".compare-controls") || !compareState) return;
+    e.preventDefault();
+    const rect = compareViewport.getBoundingClientRect();
+    const x = e.clientX - rect.left - rect.width / 2, y = e.clientY - rect.top - rect.height / 2;
+    const sign = compareState.flipIm ? 1 : -1;
+    const old = compareState.view.scale;
+    const next = Math.max(1e-13, Math.min(baseScale * 100, old * Math.exp(e.deltaY * .0014)));
+    compareState.view.centerRe += x * (old - next);
+    compareState.view.centerIm += sign * y * (old - next);
+    compareState.view.scale = next;
+    updateAFromB(); compareFromB = true; scheduleComparison(); compareFromB = false;
+  }, { passive: false });
+  const comparePointers = new Map<number, { x: number; y: number }>();
+  const compareMetrics = () => {
+    const p = [...comparePointers.values()];
+    if (p.length < 2) return null;
+    return { x: (p[0].x + p[1].x) / 2, y: (p[0].y + p[1].y) / 2, distance: Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y) };
+  };
+  compareViewport.addEventListener("pointerdown", e => {
+    if ((e.target as HTMLElement).closest(".compare-controls") || e.button !== 0) return;
+    comparePointers.set(e.pointerId, { x: e.clientX, y: e.clientY }); compareViewport.setPointerCapture(e.pointerId);
+  });
+  compareViewport.addEventListener("pointermove", e => {
+    const previous = comparePointers.get(e.pointerId);
+    if (!previous || !compareState) return;
+    const before = compareMetrics();
+    comparePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const after = compareMetrics();
+    const sign = compareState.flipIm ? 1 : -1;
+    if (before && after && before.distance > 1 && after.distance > 1) {
+      const rect = compareViewport.getBoundingClientRect();
+      const old = compareState.view.scale;
+      const next = Math.max(1e-13, Math.min(baseScale * 100, old * before.distance / after.distance));
+      compareState.view.centerRe += (before.x - rect.left - rect.width / 2) * old - (after.x - rect.left - rect.width / 2) * next;
+      compareState.view.centerIm += sign * ((before.y - rect.top - rect.height / 2) * old - (after.y - rect.top - rect.height / 2) * next);
+      compareState.view.scale = next;
+    } else if (!after && comparePointers.size === 1) {
+      compareState.view.centerRe -= (e.clientX - previous.x) * compareState.view.scale;
+      compareState.view.centerIm -= sign * (e.clientY - previous.y) * compareState.view.scale;
+    }
+    updateAFromB(); compareFromB = true; scheduleComparison(); compareFromB = false;
+  });
+  const endCompareDrag = (e: PointerEvent) => { comparePointers.delete(e.pointerId); };
+  compareViewport.addEventListener("pointerup", endCompareDrag);
+  compareViewport.addEventListener("pointercancel", endCompareDrag);
+  new ResizeObserver(() => scheduleComparison()).observe(compareViewport);
+
   juliaPresetSelect.addEventListener("change", () => { const j = JULIA_PRESETS.find(x => x.id === juliaPresetSelect.value); if (!j) return; state.juliaRe = j.re; state.juliaIm = j.im; juliaReInput.value = String(j.re); juliaImInput.value = String(j.im); scheduleRender(false); });
   paletteNameInput.addEventListener("change", () => { const p = getCustomPalette(); p.name = paletteNameInput.value; updatePalette(p); });
   paletteAddStopBtn.addEventListener("click", () => { const p = getCustomPalette(); if (p.stops.length >= 16) return; let best = 0; for (let i=1;i<p.stops.length-1;i++) if (p.stops[i+1].t-p.stops[i].t > p.stops[best+1].t-p.stops[best].t) best=i; const a=p.stops[best], b=p.stops[best+1]; p.stops.push({t:(a.t+b.t)/2,r:Math.round((a.r+b.r)/2),g:Math.round((a.g+b.g)/2),b:Math.round((a.b+b.b)/2)}); updatePalette(p); });
@@ -1468,6 +1596,64 @@ function wireEvents(): void {
     if (navMode === "zoom") e.preventDefault();
   });
 
+  // Touch pointers are tracked separately from the mouse drag/hold-zoom state.
+  const touches = new Map<number, { x: number; y: number }>();
+  let touchMoved = false;
+  let touchStart = { x: 0, y: 0 };
+  let touchMulti = false;
+  const touchMetrics = () => {
+    const points = [...touches.values()];
+    if (points.length < 2) return null;
+    const [a, b] = points;
+    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, distance: Math.hypot(a.x - b.x, a.y - b.y) };
+  };
+  viewport.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "touch") return;
+    if (e.pointerType !== "touch") return;
+    if ((e.target as HTMLElement).closest(".hud-controls, .hud-top-right, .julia-pip, .panel-toggle")) return;
+    if (autopilotActive) setAutopilot(false);
+    if (touches.size === 0) { touchMoved = false; touchMulti = false; touchStart = { x: e.clientX, y: e.clientY }; }
+    touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (touches.size > 1) touchMulti = true;
+    viewport.setPointerCapture(e.pointerId);
+  });
+  viewport.addEventListener("pointermove", (e) => {
+    if (e.pointerType !== "touch" || !touches.has(e.pointerId)) return;
+    const previous = touches.get(e.pointerId)!;
+    const before = touchMetrics();
+    touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (Math.hypot(e.clientX - touchStart.x, e.clientY - touchStart.y) > 5) touchMoved = true;
+    const after = touchMetrics();
+    if (before && after && before.distance > 1 && after.distance > 1) {
+      const rect = viewport.getBoundingClientRect();
+      const anchor = screenToComplex(before.x - rect.left, before.y - rect.top);
+      state.view.scale = Math.max(1e-13, Math.min(baseScale * 100, state.view.scale * before.distance / after.distance));
+      state.view.centerRe = anchor.re - (after.x - rect.left - viewportWidth * 0.5) * state.view.scale;
+      state.view.centerIm = anchor.im - yAxisSign() * (after.y - rect.top - viewportHeight * 0.5) * state.view.scale;
+      touchMoved = true;
+      scheduleRender(true);
+    } else if (!after && touches.size === 1) {
+      state.view.centerRe -= (e.clientX - previous.x) * state.view.scale;
+      state.view.centerIm -= yAxisSign() * (e.clientY - previous.y) * state.view.scale;
+      scheduleRender(true);
+    }
+  });
+  const endTouch = (e: PointerEvent) => {
+    if (e.pointerType !== "touch" || !touches.has(e.pointerId)) return;
+    touches.delete(e.pointerId);
+    if (touches.size) return;
+    if (e.type === "pointerup" && !touchMoved && !touchMulti && orbitEnabled) {
+      const rect = viewport.getBoundingClientRect();
+      const pt = screenToComplex(e.clientX - rect.left, e.clientY - rect.top);
+      pinnedPoint = pinnedPoint ? null : pt;
+      clearOrbitBtn.hidden = !pinnedPoint;
+      void updateOrbitAt(pt);
+    }
+    scheduleRender(false);
+  };
+  viewport.addEventListener("pointerup", endTouch);
+  viewport.addEventListener("pointercancel", endTouch);
+
   viewport.addEventListener("pointerdown", (e) => {
     if ((e.target as HTMLElement).closest(".hud-controls, .hud-top-right, .julia-pip, .panel-toggle")) return;
     const rect = viewport.getBoundingClientRect();
@@ -1496,6 +1682,7 @@ function wireEvents(): void {
   });
 
   viewport.addEventListener("pointermove", (e) => {
+    if (e.pointerType === "touch") return;
     const rect = viewport.getBoundingClientRect();
     cursorScreenX = e.clientX - rect.left;
     cursorScreenY = e.clientY - rect.top;
@@ -1523,6 +1710,7 @@ function wireEvents(): void {
   });
 
   const endPointer = (e: PointerEvent) => {
+    if (e.pointerType === "touch") return;
     if (zoomHoldDir !== 0) {
       zoomHoldDir = 0;
       if (viewport.hasPointerCapture(e.pointerId)) {
