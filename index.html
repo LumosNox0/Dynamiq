@@ -1,0 +1,458 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Dynamiq — Complex Dynamics Workbench</title>
+  </head>
+  <body>
+    <div id="app">
+      <main class="viewport" aria-label="Complex plane viewport">
+        <canvas id="fractal-canvas"></canvas>
+        <canvas id="orbit-canvas"></canvas>
+
+        <div class="hud-top-left">
+          <div class="hud-brand" aria-hidden="true">
+            <span class="brand-mark"></span>
+            <span class="brand-name">Dynamiq</span>
+            <span class="brand-formula" id="hud-formula">z² + c</span>
+          </div>
+
+          <div class="hud-controls" role="toolbar" aria-label="Navigation mode">
+            <button type="button" class="hud-btn active" id="nav-pan" title="Drag to pan, scroll to zoom">Pan</button>
+            <button type="button" class="hud-btn" id="nav-zoom" title="XaoS glide: hold left-click to zoom in, right-click to zoom out">XaoS Zoom</button>
+            <span class="hud-sep"></span>
+            <button type="button" class="hud-btn" id="autopilot-btn" title="Toggle XaoS autopilot boundary glide (A)">Autopilot</button>
+            <button type="button" class="hud-btn" id="cycle-btn" title="Toggle palette cycling (C)">Cycle</button>
+          </div>
+        </div>
+
+        <div class="julia-pip" id="julia-pip" hidden>
+          <canvas id="julia-pip-canvas" width="128" height="128"></canvas>
+          <div class="julia-pip-bar">
+            <span id="julia-pip-coord">0.00 + 0.00i</span>
+            <button type="button" id="julia-pip-open" title="Jump into this Julia set">Open</button>
+          </div>
+        </div>
+
+        <div class="hud-status" id="hud-status">
+          <span class="hud-item">
+            <span class="hud-label">c</span>
+            <span class="hud-val" id="cursor-coord">-0.500000 + 0.000000i</span>
+          </span>
+          <span class="hud-sep"></span>
+          <span class="hud-item">
+            <span class="hud-label">zoom</span>
+            <span class="hud-val" id="zoom-readout">1.00×</span>
+          </span>
+          <span class="hud-sep"></span>
+          <span class="hud-item">
+            <span class="hud-badge" id="backend-badge">Web · f64</span>
+          </span>
+        </div>
+
+        <div class="hud-top-right">
+          <button
+            type="button"
+            class="panel-toggle"
+            id="help-btn"
+            title="Formula syntax, functions & error help (?)"
+            aria-haspopup="dialog"
+            aria-controls="help-dialog"
+          >
+            Help
+          </button>
+          <button
+            type="button"
+            class="panel-toggle"
+            id="fullscreen-btn"
+            aria-pressed="false"
+            title="Toggle fullscreen mode (Shift+F)"
+          >
+            Fullscreen
+          </button>
+          <button
+            type="button"
+            class="panel-toggle"
+            id="panel-toggle"
+            aria-expanded="true"
+            aria-controls="inspector"
+            title="Toggle inspector panel (H)"
+          >
+            Controls
+          </button>
+        </div>
+      </main>
+
+      <aside class="inspector" id="inspector" aria-label="Fractal parameters">
+        <section class="panel-section">
+          <div class="section-head">
+            <h2>Function</h2>
+          </div>
+          <div class="preset-grid" role="group" aria-label="Formula presets">
+            <button type="button" class="chip active" data-preset="mandelbrot">Mandelbrot</button>
+            <button type="button" class="chip" data-preset="julia">Julia</button>
+            <button type="button" class="chip" data-preset="burning_ship">Burning Ship</button>
+            <button type="button" class="chip" data-preset="tricorn">Tricorn</button>
+            <button type="button" class="chip" data-preset="multibrot3">Multibrot z³</button>
+            <button type="button" class="chip" data-preset="custom">Custom</button>
+          </div>
+
+          <div class="field-group" id="custom-formula-group" hidden>
+            <div class="field-label-row">
+              <label for="formula-input">z<sub>n+1</sub> =</label>
+              <button type="button" class="link-btn" id="formula-help-link">Syntax &amp; functions</button>
+            </div>
+            <div class="inline-row">
+              <input
+                id="formula-input"
+                type="text"
+                class="mono-input"
+                value="z^2 + c"
+                spellcheck="false"
+                autocomplete="off"
+              />
+              <button type="button" class="btn-secondary" id="apply-formula">Apply</button>
+            </div>
+            <p class="hint">
+              Vars: <code>z</code>, <code>c</code>, <code>i</code>, <code>pi</code>, <code>e</code> ·
+              Fn: <code>sin</code>, <code>cos</code>, <code>exp</code>, <code>ln</code>, <code>conj</code>, <code>abs</code>, <code>re</code>, <code>im</code>
+            </p>
+            <div class="sub-label">Initial z<sub>0</sub> Seed</div>
+            <div class="mode-grid" role="group" aria-label="Initial z0 seed mode">
+              <button type="button" class="mini-chip active" data-seed="auto" title="Uses z0 = 0 normally, switches to z0 = c if there is a singularity at z = 0">Auto</button>
+              <button type="button" class="mini-chip" data-seed="zero" title="Always start at z0 = 0">0</button>
+              <button type="button" class="mini-chip" data-seed="c" title="Start at z0 = c (pixel coordinate)">c</button>
+              <button type="button" class="mini-chip" data-seed="custom" title="Custom fixed z0 starting point">Custom</button>
+            </div>
+            <div class="dual-inputs" id="custom-z0-group" hidden>
+              <label>
+                <span>Re(z<sub>0</sub>)</span>
+                <input id="custom-z0-re" type="number" step="0.1" value="-1" class="mono-input" />
+              </label>
+              <label>
+                <span>Im(z<sub>0</sub>)</span>
+                <input id="custom-z0-im" type="number" step="0.1" value="0" class="mono-input" />
+              </label>
+            </div>
+            <p class="hint seed-note" id="seed-note" hidden></p>
+            <p class="error-msg" id="formula-error" hidden></p>
+          </div>
+
+          <div class="field-group" id="julia-group" hidden>
+            <div class="sub-label">Julia Constant (c)</div>
+            <div class="dual-inputs">
+              <label>
+                <span>Re(c)</span>
+                <input id="julia-re" type="number" step="0.005" value="-0.745" class="mono-input" />
+              </label>
+              <label>
+                <span>Im(c)</span>
+                <input id="julia-im" type="number" step="0.005" value="0.186" class="mono-input" />
+              </label>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel-section">
+          <div class="section-head">
+            <h2>XaoS Exploration</h2>
+          </div>
+
+          <label class="switch-row" title="Invert vertical imaginary axis (default ON for upright Burning Ship)">
+            <span>Flip Im Axis <kbd>F</kbd></span>
+            <input id="flip-im-toggle" type="checkbox" />
+          </label>
+
+          <label class="switch-row" title="Preview live Julia set at cursor position">
+            <span>Julia Preview PiP <kbd>J</kbd></span>
+            <input id="julia-pip-toggle" type="checkbox" />
+          </label>
+
+          <div class="field-group">
+            <div class="field-label-row">
+              <label for="cycle-speed-range">Color Cycle Speed</label>
+              <span class="mini-val" id="cycle-speed-val">0.12×</span>
+            </div>
+            <input id="cycle-speed-range" type="range" min="-0.8" max="0.8" step="0.02" value="0.12" />
+          </div>
+
+          <div class="landmark-head">
+            <span class="sub-label" id="landmarks-label">Landmarks · Mandelbrot</span>
+            <button type="button" class="link-btn" id="rescan-landmarks" hidden title="Scan the current viewport for 6 new custom landmarks">Rescan view</button>
+          </div>
+          <div class="preset-grid" id="bookmark-grid"></div>
+          <p class="hint" id="landmarks-hint" hidden></p>
+        </section>
+
+        <section class="panel-section">
+          <div class="section-head">
+            <h2>Iteration Parameters</h2>
+          </div>
+
+          <div class="field-group">
+            <div class="field-label-row">
+              <label for="max-iter-range">Max Iterations</label>
+              <input id="max-iter-num" type="number" min="16" max="2000" step="1" value="256" class="num-pill" />
+            </div>
+            <input id="max-iter-range" type="range" min="16" max="1024" step="1" value="256" />
+          </div>
+
+          <div class="field-group">
+            <div class="field-label-row">
+              <label for="bailout-range">Bailout Radius</label>
+              <input id="bailout-num" type="number" min="2" max="100" step="0.5" value="4" class="num-pill" />
+            </div>
+            <input id="bailout-range" type="range" min="2" max="50" step="0.5" value="4" />
+          </div>
+        </section>
+
+        <section class="panel-section">
+          <div class="section-head">
+            <h2>Color Mapping</h2>
+          </div>
+          <div class="mode-grid" role="group" aria-label="Outcoloring mode">
+            <button type="button" class="mini-chip active" data-outcolor="smooth">Smooth</button>
+            <button type="button" class="mini-chip" data-outcolor="bands">Bands</button>
+            <button type="button" class="mini-chip" data-outcolor="binary">Binary</button>
+            <button type="button" class="mini-chip" data-outcolor="trap">Orbit Trap</button>
+          </div>
+          <div class="palette-list" id="palette-list" role="radiogroup" aria-label="Color palette"></div>
+        </section>
+
+        <section class="panel-section">
+          <div class="section-head">
+            <h2>Orbit Inspector</h2>
+            <button type="button" class="link-btn" id="clear-orbit" hidden>Unpin</button>
+          </div>
+          <label class="switch-row">
+            <span>Orbit Overlay <kbd>O</kbd></span>
+            <input id="orbit-toggle" type="checkbox" />
+          </label>
+          <p class="hint" id="orbit-hint">
+            Enable to hover over any point and trace its orbit; click to pin/unpin.
+          </p>
+          <div class="orbit-card" id="orbit-card" hidden>
+            <div class="orbit-row">
+              <span>Start</span>
+              <code id="orbit-start">—</code>
+            </div>
+            <div class="orbit-row">
+              <span>Status</span>
+              <code id="orbit-state">—</code>
+            </div>
+            <div class="orbit-row">
+              <span>Steps</span>
+              <code id="orbit-steps">—</code>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel-section panel-actions">
+          <div class="section-head">
+            <h2>Viewport &amp; Export</h2>
+          </div>
+          <div class="action-row">
+            <button type="button" class="btn-secondary" id="zoom-in" title="Zoom in (+)">Zoom +</button>
+            <button type="button" class="btn-secondary" id="zoom-out" title="Zoom out (-)">Zoom −</button>
+            <button type="button" class="btn-secondary" id="reset-view" title="Reset view (R)">Reset</button>
+          </div>
+          <button type="button" class="btn-primary" id="export-png">Export High-DPI PNG</button>
+          <div class="view-coords" id="view-coords">center (-0.5000, 0.0000)</div>
+        </section>
+      </aside>
+    </div>
+
+    <dialog id="help-dialog" class="help-dialog" aria-labelledby="help-dialog-title">
+      <div class="help-header">
+        <div>
+          <h2 id="help-dialog-title">Dynamiq Reference</h2>
+          <p class="help-subtitle">Custom formula syntax, built-in complex functions, error fixes, and controls</p>
+        </div>
+        <button type="button" class="help-close" id="help-close" aria-label="Close help dialog">×</button>
+      </div>
+
+      <div class="help-tabs" role="tablist" aria-label="Help sections">
+        <button type="button" class="help-tab active" role="tab" aria-selected="true" data-help-tab="syntax">Syntax</button>
+        <button type="button" class="help-tab" role="tab" aria-selected="false" data-help-tab="functions">Functions &amp; Examples</button>
+        <button type="button" class="help-tab" role="tab" aria-selected="false" data-help-tab="errors">Error Resolution</button>
+        <button type="button" class="help-tab" role="tab" aria-selected="false" data-help-tab="shortcuts">Shortcuts</button>
+      </div>
+
+      <div class="help-body">
+        <div class="help-pane active" data-help-pane="syntax">
+          <h3>Variables &amp; Constants</h3>
+          <p class="help-note">Expressions are case-insensitive and evaluated safely over complex numbers (no <code>eval</code>). Enter only the right-hand side of <code>z<sub>n+1</sub> = ...</code>.</p>
+          <table class="help-table">
+            <thead>
+              <tr><th>Token</th><th>Meaning</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>z</code></td><td>Current iterate z<sub>n</sub> (starts at <code>z<sub>0</sub></code>; Auto uses <code>0</code>, or <code>c</code> when <code>z = 0</code> hits a pole/singularity)</td></tr>
+              <tr><td><code>c</code></td><td>Complex coordinate of each pixel in the plane</td></tr>
+              <tr><td><code>i</code></td><td>Imaginary unit (<code>0 + 1i</code>)</td></tr>
+              <tr><td><code>pi</code></td><td>Circle constant π (<code>3.14159265…</code>)</td></tr>
+              <tr><td><code>e</code></td><td>Euler’s number <em>e</em> (<code>2.71828182…</code>)</td></tr>
+            </tbody>
+          </table>
+
+          <h3>Operators &amp; Precedence</h3>
+          <table class="help-table">
+            <thead>
+              <tr><th>Operator</th><th>Description</th><th>Example</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>( )</code></td><td>Grouping (highest precedence)</td><td><code>(z + c)^2</code></td></tr>
+              <tr><td><code>^</code></td><td>Complex exponentiation (right-associative; supports unary exponent)</td><td><code>z^2^3</code>, <code>z^-2</code></td></tr>
+              <tr><td><code>+ -</code> (unary)</td><td>Unary plus / negation</td><td><code>-z^2 + c</code></td></tr>
+              <tr><td><code>* /</code></td><td>Multiplication &amp; division (implicit multiplication supported)</td><td><code>2z</code>, <code>z(z+1)</code>, <code>1/z</code></td></tr>
+              <tr><td><code>+ -</code></td><td>Addition &amp; subtraction (lowest precedence)</td><td><code>z^3 - z + c</code></td></tr>
+            </tbody>
+          </table>
+          <p class="help-note">
+            Number literals support decimals and scientific notation (e.g., <code>0.35</code>, <code>1e-2</code>).
+            Functions always take a single argument inside parentheses.
+          </p>
+        </div>
+
+        <div class="help-pane" data-help-pane="functions">
+          <h3>Valid Complex Functions</h3>
+          <table class="help-table">
+            <thead>
+              <tr><th>Function</th><th>Definition</th><th>Notes</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>sin(w)</code>, <code>cos(w)</code>, <code>tan(w)</code></td><td>Complex trigonometric functions</td><td>Evaluated via hyperbolic identities</td></tr>
+              <tr><td><code>sinh(w)</code>, <code>cosh(w)</code></td><td>Complex hyperbolic sine &amp; cosine</td><td>Can grow fast — lower max iter if slow</td></tr>
+              <tr><td><code>exp(w)</code></td><td>Exponential <em>e<sup>w</sup></em></td><td>Try <code>exp(z) + c</code></td></tr>
+              <tr><td><code>ln(w)</code> / <code>log(w)</code></td><td>Principal natural logarithm</td><td>Returns NaN at <code>w = 0</code> (escapes)</td></tr>
+              <tr><td><code>sqrt(w)</code></td><td>Principal square root</td><td>Non-negative real part</td></tr>
+              <tr><td><code>abs(w)</code></td><td>Modulus |<em>w</em>| (real result)</td><td>Combine with <code>re</code>/<code>im</code> for Burning Ship</td></tr>
+              <tr><td><code>conj(w)</code></td><td>Complex conjugate Re(<em>w</em>) − <em>i</em>·Im(<em>w</em>)</td><td><code>conj(z)^2 + c</code> produces Tricorn</td></tr>
+              <tr><td><code>re(w)</code>, <code>im(w)</code></td><td>Real or imaginary part (real result)</td><td>Output has imaginary part <code>0</code></td></tr>
+            </tbody>
+          </table>
+
+          <h3>Try an Example Formula</h3>
+          <div class="example-grid">
+            <button type="button" class="example-card" data-example="z^2 + c">
+              <code>z^2 + c</code><span>Classic Mandelbrot</span>
+            </button>
+            <button type="button" class="example-card" data-example="z^4 + c">
+              <code>z^4 + c</code><span>Quartic Multibrot</span>
+            </button>
+            <button type="button" class="example-card" data-example="conj(z)^3 + c">
+              <code>conj(z)^3 + c</code><span>Cubic Tricorn</span>
+            </button>
+            <button type="button" class="example-card" data-example="(abs(re(z)) + i*abs(im(z)))^2 + c">
+              <code>(abs(re(z)) + i*abs(im(z)))^2 + c</code><span>Burning Ship (custom)</span>
+            </button>
+            <button type="button" class="example-card" data-example="sin(z) + c">
+              <code>sin(z) + c</code><span>Sine Map</span>
+            </button>
+            <button type="button" class="example-card" data-example="exp(z) + c">
+              <code>exp(z) + c</code><span>Exponential Map</span>
+            </button>
+            <button type="button" class="example-card" data-example="z^3 - 0.5*z + c">
+              <code>z^3 - 0.5*z + c</code><span>Depressed Cubic</span>
+            </button>
+            <button type="button" class="example-card" data-example="((z+1)^2)/(z) + c">
+              <code>((z+1)^2)/(z) + c</code><span>Rational Map (Auto z₀ = c)</span>
+            </button>
+            <button type="button" class="example-card" data-example="z^2 + c^2">
+              <code>z^2 + c^2</code><span>Quadratic Parameter</span>
+            </button>
+            <button type="button" class="example-card" data-example="z^-2 + c">
+              <code>z^-2 + c</code><span>Inverse-Square Map (Auto z₀ = c)</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="help-pane" data-help-pane="errors">
+          <h3>Parser Errors &amp; Fixes</h3>
+          <table class="help-table">
+            <thead>
+              <tr><th>Error Message</th><th>Cause &amp; Resolution</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>Formula cannot be empty.</code></td>
+                <td>Input contains only whitespace. Enter an expression such as <code>z^2 + c</code>.</td>
+              </tr>
+              <tr>
+                <td><code>Unexpected character: "…"</code></td>
+                <td>Unsupported symbol (often Unicode math characters like <code>×</code>, <code>−</code>, <code>²</code>, <code>π</code>, or <code>|z|</code>). Replace with ASCII: <code>*</code>, <code>-</code>, <code>^2</code>, <code>pi</code>, <code>abs(z)</code>.</td>
+              </tr>
+              <tr>
+                <td><code>Unknown identifier: "…"</code></td>
+                <td>Misspelled function/constant, or missing parentheses/operator. For example, <code>sinz</code> is read as one name — write <code>sin(z)</code>.</td>
+              </tr>
+              <tr>
+                <td><code>Expected "(" after function "…".</code></td>
+                <td>Built-in functions require parentheses around a single argument: write <code>cos(z)</code>, not <code>cos z</code>.</td>
+              </tr>
+              <tr>
+                <td><code>Missing closing ")"</code></td>
+                <td>Unbalanced parentheses or extra comma (functions accept one argument only). Verify every <code>(</code> has a matching <code>)</code>.</td>
+              </tr>
+              <tr>
+                <td><code>Unexpected trailing tokens in formula.</code></td>
+                <td>Stray characters after a complete expression — e.g., an extra <code>)</code> or including <code>z =</code>. Enter only the right-hand side.</td>
+              </tr>
+              <tr>
+                <td><code>Invalid number literal</code> / <code>Unexpected token</code></td>
+                <td>Malformed literal (like <code>1..2</code>), empty parentheses <code>()</code>, or incomplete operator like <code>z^2 +</code>.</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <h3>Rendering Issues</h3>
+          <ul class="help-list">
+            <li><strong>Division by zero / pole at <code>z = 0</code> (e.g., <code>((z+1)^2)/(z) + c</code>, <code>ln(z) + c</code>, <code>z^-2 + c</code>):</strong> Starting at <code>z<sub>0</sub> = 0</code> produces <code>NaN</code> on step 1 across the whole plane. Keep <strong>Initial z<sub>0</sub> Seed</strong> on <strong>Auto</strong> (which switches to <code>z<sub>0</sub> = c</code>), or pick a critical point like <code>-1</code> under <strong>Custom</strong>.</li>
+            <li><strong>Blank or single-color canvas / 0 landmarks:</strong> The expression may diverge everywhere (e.g., <code>z + 100</code>) or stay bounded forever. Try increasing <strong>Bailout Radius</strong>, zooming out, or loading an example from the Functions tab.</li>
+            <li><strong>Pixelated / blocky deep zoom:</strong> Double-precision <code>f64</code> arithmetic resolves down to roughly <code>1e-13</code>. Press <code>R</code> to reset when you hit floating-point limits.</li>
+            <li><strong>Slow custom formula:</strong> Complex <code>sin</code>/<code>cos</code>/<code>exp</code>/<code>^</code> evaluate per pixel per iteration — lower <strong>Max Iterations</strong> while exploring, then raise it for export.</li>
+          </ul>
+        </div>
+
+        <div class="help-pane" data-help-pane="shortcuts">
+          <h3>Mouse &amp; Navigation</h3>
+          <table class="help-table">
+            <thead>
+              <tr><th>Action</th><th>Behavior</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>Scroll wheel</td><td>Zoom toward/away from cursor</td></tr>
+              <tr><td>Drag (Pan mode)</td><td>Pan across the complex plane</td></tr>
+              <tr><td>Double-click (Pan mode)</td><td>Zoom in 2× centered on cursor</td></tr>
+              <tr><td>Hold Left / Right click (XaoS Zoom)</td><td>Continuously glide in / out toward cursor</td></tr>
+              <tr><td>Hover / Click (Orbit Overlay on)</td><td>Trace live orbit path; click to pin or unpin</td></tr>
+            </tbody>
+          </table>
+
+          <h3>Keyboard Shortcuts</h3>
+          <table class="help-table">
+            <thead>
+              <tr><th>Key</th><th>Action</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><kbd>Shift</kbd> + <kbd>F</kbd></td><td>Toggle fullscreen mode (falls back to maximized canvas if browser blocks API)</td></tr>
+              <tr><td><kbd>?</kbd></td><td>Open / close this Help dialog</td></tr>
+              <tr><td><kbd>H</kbd></td><td>Show / hide right inspector panel</td></tr>
+              <tr><td><kbd>A</kbd></td><td>Toggle XaoS autopilot boundary glide</td></tr>
+              <tr><td><kbd>C</kbd></td><td>Toggle live palette cycling</td></tr>
+              <tr><td><kbd>J</kbd></td><td>Toggle live Julia preview PiP</td></tr>
+              <tr><td><kbd>F</kbd></td><td>Flip vertical imaginary axis (−Im ↑ / +Im ↑)</td></tr>
+              <tr><td><kbd>O</kbd></td><td>Toggle Orbit Inspector overlay</td></tr>
+              <tr><td><kbd>R</kbd></td><td>Reset viewport to preset default</td></tr>
+              <tr><td><kbd>+</kbd> / <kbd>-</kbd></td><td>Zoom in / out at viewport center</td></tr>
+              <tr><td><kbd>Esc</kbd></td><td>Close dialog, exit fullscreen, stop autopilot, or unpin orbit</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </dialog>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
