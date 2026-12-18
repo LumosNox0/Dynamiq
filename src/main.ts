@@ -114,6 +114,8 @@ const paletteAddStopBtn = el<HTMLButtonElement>("palette-add-stop");
 const paletteRandomizeBtn = el<HTMLButtonElement>("palette-randomize");
 const paletteResetBtn = el<HTMLButtonElement>("palette-reset");
 const paletteExportBtn = el<HTMLButtonElement>("palette-export");
+const paletteExportStatus = el<HTMLParagraphElement>("palette-export-status");
+const paletteExportText = el<HTMLTextAreaElement>("palette-export-text");
 const paletteImportBtn = el<HTMLButtonElement>("palette-import-btn");
 const paletteImportText = el<HTMLTextAreaElement>("palette-import-text");
 const paletteError = el<HTMLParagraphElement>("palette-error");
@@ -1251,7 +1253,28 @@ function wireEvents(): void {
   paletteAddStopBtn.addEventListener("click", () => { const p = getCustomPalette(); if (p.stops.length >= 16) return; let best = 0; for (let i=1;i<p.stops.length-1;i++) if (p.stops[i+1].t-p.stops[i].t > p.stops[best+1].t-p.stops[best].t) best=i; const a=p.stops[best], b=p.stops[best+1]; p.stops.push({t:(a.t+b.t)/2,r:Math.round((a.r+b.r)/2),g:Math.round((a.g+b.g)/2),b:Math.round((a.b+b.b)/2)}); updatePalette(p); });
   paletteRandomizeBtn.addEventListener("click", () => { randomizeCustomPalette(); updatePalette(getCustomPalette()); });
   paletteResetBtn.addEventListener("click", () => { resetCustomPalette(); updatePalette(getCustomPalette()); });
-  paletteExportBtn.addEventListener("click", () => { const blob = new Blob([JSON.stringify(getCustomPalette(), null, 2)], {type:"application/json"}); const url = URL.createObjectURL(blob); const a = document.createElement("a"); a.href=url; a.download="dynamiq-palette.json"; a.click(); URL.revokeObjectURL(url); });
+  paletteExportBtn.addEventListener("click", () => {
+    const json = JSON.stringify(getCustomPalette(), null, 2);
+    // Keep a selectable copy available even in webviews that block downloads.
+    paletteExportText.value = json;
+    paletteExportText.hidden = false;
+    paletteExportStatus.hidden = false;
+    try {
+      const url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "dynamiq-palette.json";
+      link.hidden = true;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      // The browser may not start consuming the URL until after this event handler.
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      paletteExportStatus.textContent = "Download requested. If no file appears, copy the JSON below into a .json file.";
+    } catch {
+      paletteExportStatus.textContent = "Download unavailable. Copy the JSON below into a .json file.";
+    }
+  });
   paletteImportBtn.addEventListener("click", () => { if (paletteImportText.hidden) { paletteImportText.hidden=false; paletteImportText.focus(); return; } try { updatePalette(validatePaletteJson(JSON.parse(paletteImportText.value))); paletteImportText.hidden=true; } catch (err) { paletteError.textContent = err instanceof Error ? err.message : "Invalid JSON"; paletteError.hidden=false; } });
   copyLinkBtn.addEventListener("click", async () => { const url = new URL(window.location.href); url.hash = encodeStateToHash(); try { await navigator.clipboard.writeText(url.toString()); shareStatus.textContent = "Link copied."; } catch { shareStatus.textContent = `Copy this link: ${url}`; } shareStatus.hidden = false; });
   saveViewBtn.addEventListener("click", () => { const name = savedNameInput.value.trim() || `${PRESET_META[state.preset].label} view`; savedViews.unshift(snapshotCurrentView(name)); persistSavedViews(); renderSavedViews(); savedNameInput.value=""; });
