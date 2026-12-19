@@ -1,4 +1,5 @@
-import { analyzeOrbit } from "./analysis";
+import { analyzeOrbit, orbitToCsv } from "./analysis";
+import { renderGpuField } from "./gpu";
 import { computeOrbit, fetchAppInfo, isTauriRuntime, renderNativeField } from "./bridge";
 import { compileFormula, type CompiledFormula } from "./formula";
 import {
@@ -87,6 +88,9 @@ const bookmarkGrid = el<HTMLDivElement>("bookmark-grid");
 
 const presetSelect = el<HTMLSelectElement>("preset-select");
 const outcolorSelect = el<HTMLSelectElement>("outcolor-select");
+const renderBackend = el<HTMLSelectElement>("render-backend");
+const benchmarkRender = el<HTMLButtonElement>("benchmark-render");
+const benchmarkResult = el<HTMLParagraphElement>("benchmark-result");
 const customFormulaGroup = el<HTMLDivElement>("custom-formula-group");
 const formulaInput = el<HTMLInputElement>("formula-input");
 const applyFormulaBtn = el<HTMLButtonElement>("apply-formula");
@@ -135,6 +139,13 @@ const comparePreset = el<HTMLSelectElement>("compare-preset");
 const comparePalette = el<HTMLSelectElement>("compare-palette");
 const compareLink = el<HTMLInputElement>("compare-link");
 const compareCopy = el<HTMLButtonElement>("compare-copy");
+const bFormula = el<HTMLInputElement>("b-formula"), bSeed = el<HTMLSelectElement>("b-seed");
+const bZ0Re = el<HTMLInputElement>("b-z0-re"), bZ0Im = el<HTMLInputElement>("b-z0-im");
+const bJuliaRe = el<HTMLInputElement>("b-julia-re"), bJuliaIm = el<HTMLInputElement>("b-julia-im");
+const bIter = el<HTMLInputElement>("b-iter"), bBailout = el<HTMLInputElement>("b-bailout");
+const bOutcolor = el<HTMLSelectElement>("b-outcolor"), bFlip = el<HTMLInputElement>("b-flip"), bPhase = el<HTMLInputElement>("b-phase");
+const bCenterRe = el<HTMLInputElement>("b-center-re"), bCenterIm = el<HTMLInputElement>("b-center-im"), bScale = el<HTMLInputElement>("b-scale");
+const bApply = el<HTMLButtonElement>("b-apply"), bError = el<HTMLParagraphElement>("b-error");
 
 const orbitToggle = el<HTMLInputElement>("orbit-toggle");
 const clearOrbitBtn = el<HTMLButtonElement>("clear-orbit");
@@ -146,6 +157,11 @@ const orbitSteps = el<HTMLElement>("orbit-steps");
 const orbitFinal = el<HTMLElement>("orbit-final");
 const orbitRange = el<HTMLElement>("orbit-range");
 const orbitDelta = el<HTMLElement>("orbit-delta");
+const orbitPattern = el<HTMLElement>("orbit-pattern");
+const orbitTableBody = el<HTMLTableSectionElement>("orbit-table-body");
+const orbitExport = el<HTMLButtonElement>("orbit-export");
+const orbitExportText = el<HTMLTextAreaElement>("orbit-export-text");
+const orbitExportStatus = el<HTMLParagraphElement>("orbit-export-status");
 
 const zoomInBtn = el<HTMLButtonElement>("zoom-in");
 const zoomOutBtn = el<HTMLButtonElement>("zoom-out");
@@ -182,6 +198,7 @@ let compareState: RenderParams | null = null;
 let compareFormula: CompiledFormula | null = null;
 let compareTimer: number | null = null;
 let compareFromB = false;
+let compareColorPhase = 0;
 
 function renderComparison(): void {
   if (!compareState || !compareToggle.checked) return;
@@ -190,7 +207,10 @@ function renderComparison(): void {
   const h = Math.max(1, Math.floor(rect.height));
   compareCanvas.width = w; compareCanvas.height = h;
   const field = renderEscapeField(w, h, compareState, compareFormula, true);
-  compareCanvas.getContext("2d")!.putImageData(colorizeEscapeField(field, compareState.palette, compareState.outcolorMode, colorPhase), 0, 0);
+  compareCanvas.getContext("2d")!.putImageData(colorizeEscapeField(field, compareState.palette, compareState.outcolorMode, compareColorPhase), 0, 0);
+  if (![bCenterRe, bCenterIm, bScale].includes(document.activeElement as HTMLInputElement)) {
+    bCenterRe.value = String(compareState.view.centerRe); bCenterIm.value = String(compareState.view.centerIm); bScale.value = String(compareState.view.scale);
+  }
 }
 function scheduleComparison(): void {
   if (!compareToggle.checked || !compareState) return;
@@ -198,11 +218,22 @@ function scheduleComparison(): void {
   if (compareTimer !== null) window.clearTimeout(compareTimer);
   compareTimer = window.setTimeout(() => { compareTimer = null; renderComparison(); }, 100);
 }
+function syncComparisonForm(): void {
+  if (!compareState) return;
+  bFormula.value = compareState.formula; bSeed.value = compareState.customSeedMode;
+  bZ0Re.value = String(compareState.customZ0Re); bZ0Im.value = String(compareState.customZ0Im);
+  bJuliaRe.value = String(compareState.juliaRe); bJuliaIm.value = String(compareState.juliaIm);
+  bIter.value = String(compareState.maxIter); bBailout.value = String(compareState.bailoutRadius);
+  bOutcolor.value = compareState.outcolorMode; bFlip.checked = compareState.flipIm; bPhase.value = String(compareColorPhase);
+  bCenterRe.value = String(compareState.view.centerRe); bCenterIm.value = String(compareState.view.centerIm); bScale.value = String(compareState.view.scale);
+}
 function copyToComparison(): void {
   compareState = { ...state, view: { ...state.view } };
   compareFormula = compiledFormula;
+  compareColorPhase = colorPhase;
   comparePreset.value = state.preset;
   comparePalette.value = state.palette;
+  syncComparisonForm();
   scheduleComparison();
 }
 
@@ -673,12 +704,13 @@ async function computeAndDraw(resolutionFactor: number): Promise<void> {
   const nativeSupported = isTauriRuntime() && resolutionFactor >= 1 &&
     ["mandelbrot", "julia", "burning_ship", "tricorn", "multibrot3"].includes(params.preset) &&
     ["smooth", "bands", "binary"].includes(params.outcolorMode);
-  const native = nativeSupported ? await renderNativeField(w, h, params) : null;
+  const gpu = renderBackend.value === "gpu" ? renderGpuField(w, h, params) : null;
+  const native = !gpu && nativeSupported && renderBackend.value !== "web" ? await renderNativeField(w, h, params) : null;
   if (generation !== renderGeneration) return;
-  cachedFieldIsNative = native !== null;
-  cachedField = native ?? renderEscapeField(w, h, params, compiledFormula, true);
+  cachedFieldIsNative = native !== null || gpu !== null;
+  cachedField = gpu ?? native ?? renderEscapeField(w, h, params, compiledFormula, true);
   cachedDisplayView = displayView;
-  if (isTauriRuntime()) backendBadge.textContent = native ? "Rust render · f64" : "Web render · f64";
+  backendBadge.textContent = gpu ? "GPU · f32" : native ? "Rust render · f64" : "Web render · f64";
   paintField(cachedField);
   if (lastOrbitResult && orbitEnabled) {
     drawOrbitOverlay(lastOrbitResult);
@@ -835,6 +867,16 @@ async function updateOrbitAt(point: ComplexPoint): Promise<void> {
   orbitFinal.textContent = format(stats.finalMagnitude);
   orbitRange.textContent = `${format(stats.minMagnitude)} / ${format(stats.maxMagnitude)}`;
   orbitDelta.textContent = format(stats.lastStep);
+  orbitPattern.textContent = result.escaped ? "Escaped" : stats.apparentPeriod === 1 ? "Possibly converging" : stats.apparentPeriod ? `Possible period ${stats.apparentPeriod}` : "No pattern detected";
+  orbitTableBody.replaceChildren();
+  for (const [i, p] of result.points.slice(0, 100).entries()) {
+    const row = document.createElement("tr");
+    for (const value of [String(i), format(Number.isFinite(p.re) ? p.re : null), format(Number.isFinite(p.im) ? p.im : null), format(Number.isFinite(p.re) && Number.isFinite(p.im) ? Math.hypot(p.re, p.im) : null)]) {
+      const cell = document.createElement("td"); cell.textContent = value; row.append(cell);
+    }
+    orbitTableBody.append(row);
+  }
+  orbitExportText.hidden = true; orbitExportStatus.hidden = true;
 }
 
 function clearOrbitDisplay(): void {
@@ -1008,7 +1050,7 @@ function setOutcolorMode(mode: OutcolorMode): void {
   state.outcolorMode = mode;
   outcolorSelect.value = mode;
   syncHash();
-  if (isTauriRuntime() || (mode === "distance" && state.preset === "custom") ||
+  if (renderBackend.value === "gpu" || isTauriRuntime() || (mode === "distance" && state.preset === "custom") ||
       (cachedFieldIsNative && !["smooth", "bands", "binary"].includes(mode))) scheduleRender(false);
   else recolorOnly();
 }
@@ -1304,6 +1346,51 @@ function openHelpDialog(tabId?: string): void {
 }
 
 function wireEvents(): void {
+  orbitExport.addEventListener("click", () => {
+    if (!lastOrbitResult) return;
+    const csv = orbitToCsv(lastOrbitResult); orbitExportText.value = csv; orbitExportText.hidden = false; orbitExportStatus.hidden = false;
+    try {
+      const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+      const a = document.createElement("a"); a.href = url; a.download = "dynamiq-orbit.csv"; a.hidden = true; document.body.append(a); a.click(); a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+      orbitExportStatus.textContent = "Download requested. If no file appears, copy the CSV below.";
+    } catch { orbitExportStatus.textContent = "Download unavailable; copy the CSV below."; }
+  });
+  renderBackend.addEventListener("change", () => scheduleRender(false));
+  benchmarkRender.addEventListener("click", async () => {
+    benchmarkRender.disabled = true; benchmarkResult.hidden = false; benchmarkResult.textContent = "Running benchmark…";
+    await new Promise<void>(resolve => window.setTimeout(resolve, 30));
+    const w = 320, h = 180;
+    const params = { ...state, view: { ...state.view, scale: state.view.scale * viewportWidth / w } };
+    const results: string[] = [];
+    try {
+      let t = performance.now(); renderEscapeField(w, h, params, compiledFormula, false);
+      results.push(`JavaScript: ${(performance.now() - t).toFixed(1)} ms`);
+      t = performance.now(); const gpu = renderGpuField(w, h, params);
+      results.push(gpu ? `GPU: ${(performance.now() - t).toFixed(1)} ms` : "GPU: unsupported");
+      t = performance.now(); const native = await renderNativeField(w, h, params);
+      results.push(native ? `Rust: ${(performance.now() - t).toFixed(1)} ms` : "Rust: unavailable or unsupported");
+      benchmarkResult.textContent = `${results.join(" · ")} (320×180 field, one run, includes transfer; excludes colorization).`;
+    } catch { benchmarkResult.textContent = "Benchmark could not complete for this view."; }
+    finally { benchmarkRender.disabled = false; }
+  });
+  for (const option of Array.from(outcolorSelect.options)) bOutcolor.add(new Option(option.text, option.value));
+  bApply.addEventListener("click", () => {
+    if (!compareState) return;
+    try {
+      const number = (input: HTMLInputElement) => { if (!input.value.trim() || !Number.isFinite(Number(input.value))) throw new Error("Enter finite numeric values."); return Number(input.value); };
+      const formula = compileFormula(bFormula.value);
+      const iter = number(bIter), bailout = number(bBailout), scale = number(bScale), phase = number(bPhase);
+      if (!Number.isInteger(iter) || iter < 16 || iter > 2000 || bailout < 2 || bailout > 100 || scale < 1e-13 || phase < 0 || phase > 1) throw new Error("Iterations must be 16–2000, bailout 2–100, scale at least 1e-13, and phase 0–1.");
+      const next = { ...compareState, formula: formula.source, customSeedMode: bSeed.value as CustomSeedMode,
+        customZ0Re: number(bZ0Re), customZ0Im: number(bZ0Im), juliaRe: number(bJuliaRe), juliaIm: number(bJuliaIm), maxIter: iter, bailoutRadius: bailout,
+        outcolorMode: bOutcolor.value as OutcolorMode, flipIm: bFlip.checked,
+        view: { centerRe: number(bCenterRe), centerIm: number(bCenterIm), scale } };
+      compareState = next; compareFormula = formula; compareColorPhase = phase; bError.hidden = true;
+      if (compareLink.checked) { state.view = { ...next.view }; compareFromB = true; scheduleRender(false); compareFromB = false; }
+      compareFromB = true; scheduleComparison(); compareFromB = false;
+    } catch (err) { bError.textContent = err instanceof Error ? err.message : "Invalid parameters."; bError.hidden = false; }
+  });
   for (const option of Array.from(presetSelect.options)) comparePreset.add(new Option(option.text, option.value));
   for (const pal of getAllPalettes()) comparePalette.add(new Option(pal.name, pal.id));
   compareToggle.addEventListener("change", () => {
@@ -1321,6 +1408,7 @@ function wireEvents(): void {
       compareState.view = { centerRe: meta.defaultCenter.re, centerIm: meta.defaultCenter.im, scale: meta.defaultSpan / Math.max(compareViewport.clientWidth, 1) };
     }
     compareState.flipIm = PRESET_META[compareState.preset].defaultFlipIm;
+    syncComparisonForm();
     scheduleComparison();
   });
   comparePalette.addEventListener("change", () => { if (compareState) { compareState.palette = comparePalette.value as PaletteId; scheduleComparison(); } });
