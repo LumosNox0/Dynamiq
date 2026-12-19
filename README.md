@@ -32,3 +32,13 @@ Color mapping offers escape angle, distance estimation, and minimum/maximum/mean
 ### Development
 
 Run `npm install`, `npm run dev -- --host 0.0.0.0`, `npm test`, and `npm run build`. The Windows desktop application is built with Tauri and Rust via the GitHub Actions workflow.
+
+### Comparison and touch
+
+Enable **A/B comparison** to open a second plane. View B has its own preset, palette and navigation; use **Copy A settings** to start from A, or **Link navigation** to keep centers and scale synchronized. Other rendering parameters in B are copied from A when you press Copy A settings. Drag and scroll to navigate B.
+
+On a touchscreen, drag the main plane with one finger and pinch with two fingers to zoom around the gesture midpoint. With Orbit Overlay enabled, tap to pin or unpin the sampled orbit. The orbit card reports the range and final magnitude and last step size; these numerical samples do not prove boundedness or convergence.
+
+### Rendering backend
+
+The first native-rendering phase runs supported Mandelbrot, Julia, Burning Ship, Tricorn and cubic Multibrot fields on a Rust background worker in the Tauri app for smooth, bands and binary coloring. Other presets, custom expressions, advanced coloring, oversized requests and the browser use the existing JavaScript renderer. Interactive previews and view B also use JavaScript. GPU rendering is not implemented yet.

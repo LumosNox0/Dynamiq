@@ -7,7 +7,8 @@
   </head>
   <body>
     <div id="app">
-      <main class="viewport" aria-label="Complex plane viewport">
+      <div class="viewport-pair" id="viewport-pair">
+      <main class="viewport" aria-label="Complex plane viewport A">
         <canvas id="fractal-canvas"></canvas>
         <canvas id="orbit-canvas"></canvas>
 
@@ -83,8 +84,23 @@
           </button>
         </div>
       </main>
+      <section class="compare-viewport" id="compare-viewport" aria-label="Complex plane viewport B" hidden>
+        <canvas id="compare-canvas"></canvas>
+        <div class="compare-controls">
+          <strong>View B</strong>
+          <label>Preset <select id="compare-preset" class="select-input"></select></label>
+          <label>Palette <select id="compare-palette" class="select-input"></select></label>
+          <label><input type="checkbox" id="compare-link" /> Link navigation</label>
+          <button type="button" class="btn-secondary" id="compare-copy">Copy A settings</button>
+        </div>
+      </section>
+      </div>
 
       <aside class="inspector" id="inspector" aria-label="Fractal parameters">
+        <section class="panel-section">
+          <label class="switch-row"><span>A/B comparison</span><input type="checkbox" id="compare-toggle" /></label>
+          <p class="hint">Compare independently or link navigation. View B uses its own preset and palette.</p>
+        </section>
         <section class="panel-section">
           <div class="section-head">
             <h2>Function</h2>
@@ -280,6 +296,10 @@
               <span>Steps</span>
               <code id="orbit-steps">—</code>
             </div>
+            <div class="orbit-row"><span>Final |z|</span><code id="orbit-final">—</code></div>
+            <div class="orbit-row"><span>Min / max |z|</span><code id="orbit-range">—</code></div>
+            <div class="orbit-row"><span>Last step |Δz|</span><code id="orbit-delta">—</code></div>
+            <p class="hint">Statistics describe the sampled orbit; they do not prove boundedness or convergence.</p>
           </div>
         </section>
 

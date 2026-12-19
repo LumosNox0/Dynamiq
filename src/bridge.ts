@@ -62,3 +62,39 @@ export async function computeOrbit(
 
   return computeOrbitWeb(preset, z0, c, maxIter, bailoutRadius, compiledFormula);
 }
+
+interface NativeField {
+  iter: number[];
+  mu: number[];
+  sign: number[];
+}
+
+let nativeRenderBusy = false;
+
+/** The first native rendering phase supports standard escape-time maps and simple color modes. */
+export async function renderNativeField(
+  width: number,
+  height: number,
+  params: import("./types").RenderParams,
+): Promise<import("./fractal").EscapeField | null> {
+  if (nativeRenderBusy || !isTauriRuntime() || !["mandelbrot", "julia", "burning_ship", "tricorn", "multibrot3"].includes(params.preset)
+      || !["smooth", "bands", "binary"].includes(params.outcolorMode) || width * height > 1_500_000) return null;
+  nativeRenderBusy = true;
+  try {
+    const result = await invoke<NativeField>("render_escape_field", {
+      request: { width, height, preset: params.preset, centerRe: params.view.centerRe, centerIm: params.view.centerIm,
+        scale: params.view.scale, flipIm: params.flipIm, juliaRe: params.juliaRe, juliaIm: params.juliaIm,
+        maxIter: params.maxIter, bailoutRadius: params.bailoutRadius },
+    });
+    const total = width * height;
+    if (result.iter.length !== total || result.mu.length !== total || result.sign.length !== total) return null;
+    return { width, height, maxIter: params.maxIter, view: { ...params.view }, flipIm: params.flipIm,
+      iter: Int32Array.from(result.iter), mu: Float32Array.from(result.mu), sign: Uint8Array.from(result.sign),
+      trapMin: new Float32Array(total), trapMax: new Float32Array(total), trapMean: new Float32Array(total),
+      angle: new Float32Array(total), dist: new Float32Array(total) };
+  } catch {
+    return null;
+  } finally {
+    nativeRenderBusy = false;
+  }
+}

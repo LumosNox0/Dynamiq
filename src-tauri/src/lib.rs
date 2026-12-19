@@ -131,7 +131,7 @@ fn compute_orbit(request: OrbitRequest) -> Result<OrbitResponse, String> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![get_app_info, compute_orbit])
+        .invoke_handler(tauri::generate_handler![get_app_info, compute_orbit, render_escape_field])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
@@ -211,5 +211,88 @@ mod tests {
         assert!(!res.escaped);
         assert_eq!(res.points[1], ComplexPoint { re: 0.0, im: 1.0 });
         assert_eq!(res.points[2], ComplexPoint { re: 0.0, im: 0.0 });
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RenderRequest {
+    width: usize,
+    height: usize,
+    preset: String,
+    center_re: f64,
+    center_im: f64,
+    scale: f64,
+    flip_im: bool,
+    julia_re: f64,
+    julia_im: f64,
+    max_iter: u32,
+    bailout_radius: f64,
+}
+
+#[derive(Serialize)]
+struct NativeField {
+    iter: Vec<u32>,
+    mu: Vec<f32>,
+    sign: Vec<u8>,
+}
+
+fn render_native(request: RenderRequest) -> Result<NativeField, String> {
+    let total = request.width.checked_mul(request.height).ok_or("Invalid dimensions")?;
+    if total == 0 || total > 1_500_000 || request.max_iter == 0 || request.max_iter > 2000
+        || !request.scale.is_finite() || request.scale <= 0.0
+        || !request.center_re.is_finite() || !request.center_im.is_finite()
+        || !request.julia_re.is_finite() || !request.julia_im.is_finite()
+        || !request.bailout_radius.is_finite() || request.bailout_radius < 2.0
+        || !matches!(request.preset.as_str(), "mandelbrot" | "julia" | "burning_ship" | "tricorn" | "multibrot3") {
+        return Err("Unsupported render parameters".into());
+    }
+    let mut field = NativeField { iter: Vec::with_capacity(total), mu: Vec::with_capacity(total), sign: Vec::with_capacity(total) };
+    let is_julia = request.preset == "julia";
+    let sign_y = if request.flip_im { 1.0 } else { -1.0 };
+    let bailout_sq = request.bailout_radius * request.bailout_radius;
+    let log_degree = if request.preset == "multibrot3" { 3.0_f64.ln() } else { 2.0_f64.ln() };
+    for y in 0..request.height {
+        let im = request.center_im + sign_y * (y as f64 - request.height as f64 * 0.5) * request.scale;
+        for x in 0..request.width {
+            let re = request.center_re + (x as f64 - request.width as f64 * 0.5) * request.scale;
+            let mut z = if is_julia { ComplexPoint { re, im } } else { ComplexPoint { re: 0.0, im: 0.0 } };
+            let c = if is_julia { ComplexPoint { re: request.julia_re, im: request.julia_im } } else { ComplexPoint { re, im } };
+            let mut mag_sq = z.re * z.re + z.im * z.im;
+            let mut iter = 0;
+            while iter < request.max_iter && mag_sq <= bailout_sq {
+                z = step_preset(&request.preset, z, c, z)?;
+                mag_sq = z.re * z.re + z.im * z.im;
+                iter += 1;
+            }
+            let mu = if iter >= request.max_iter { iter as f64 }
+                else if mag_sq.is_finite() && mag_sq > 1.0 {
+                    iter as f64 + 1.0 - ((mag_sq.ln() * 0.5 / request.bailout_radius.ln()).max(1e-12)).ln() / log_degree
+                } else { iter as f64 };
+            field.iter.push(iter);
+            field.mu.push(mu as f32);
+            field.sign.push(u8::from(z.im >= 0.0));
+        }
+    }
+    Ok(field)
+}
+
+#[tauri::command]
+async fn render_escape_field(request: RenderRequest) -> Result<NativeField, String> {
+    tauri::async_runtime::spawn_blocking(move || render_native(request)).await.map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod native_render_tests {
+    use super::*;
+
+    #[test]
+    fn renders_origin_and_rejects_large_requests() {
+        let request = RenderRequest { width: 2, height: 2, preset: "mandelbrot".into(), center_re: 0.0, center_im: 0.0, scale: 1.0, flip_im: false, julia_re: 0.0, julia_im: 0.0, max_iter: 32, bailout_radius: 4.0 };
+        let field = render_native(request).expect("render");
+        assert_eq!(field.iter.len(), 4);
+        assert_eq!(field.iter[3], 32);
+        let request = RenderRequest { width: usize::MAX, height: 2, preset: "mandelbrot".into(), center_re: 0.0, center_im: 0.0, scale: 1.0, flip_im: false, julia_re: 0.0, julia_im: 0.0, max_iter: 32, bailout_radius: 4.0 };
+        assert!(render_native(request).is_err());
     }
 }
