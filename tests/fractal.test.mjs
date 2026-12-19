@@ -20,6 +20,14 @@ try {
  assert.equal(gpu.supportsGpu({...base, view:{...base.view,scale:1e-12}}), false);
  assert.equal(gpu.supportsGpu({...base,preset:'custom'}), false);
  assert.equal(gpu.supportsGpu({...base,outcolorMode:'distance'}), false);
+ assert.equal(gpu.supportsGpu({...base,view:{...base.view,scale:1e50}}), false);
+ const zoom = await v.ssrLoadModule('/src/zoom.ts');
+ assert.ok(zoom.scaleBy(1e-14, 0.1) < 1e-14);
+ assert.ok(zoom.scaleBy(0.2, 2) > 0.2);
+ assert.equal(zoom.scaleBy(1e100, 100), zoom.MAX_SCALE);
+ assert.equal(zoom.scaleBy(1e-300, 0.001), zoom.MIN_SCALE);
+ assert.equal(zoom.precisionLimited({centerRe:-0.75,centerIm:0,scale:1e-18}),true);
+ assert.equal(zoom.precisionLimited({centerRe:-0.75,centerIm:0,scale:1e-6}),false);
  assert.equal(gpu.renderGpuField(64,48,base), null); // No DOM/WebGL: graceful fallback.
  for (const preset of Object.keys(t.PRESET_META)) { const field=r.renderEscapeField(64,48,{...base,preset},f.compileFormula('z^2+c'),false); let u=new Set(field.iter).size; console.log(preset,'bands',u); assert.ok(u>2,preset); for (const mode of ['smooth','bands','binary','distance','angle','trap-min','trap-max','trap-mean']) {let image=r.colorizeEscapeField(field,'cobalt',mode); assert.equal(image.data.length,64*48*4); assert.ok(image.data.every(Number.isFinite));} }
  const a=r.renderEscapeField(64,48,{...base,preset:'mandelbrot'},null,false); const b=r.renderEscapeField(64,48,{...base,preset:'custom'},f.compileFormula('z^2+c'),false); assert.deepEqual(a.iter,b.iter); console.log('custom quadratic equals built-in');

@@ -1090,3 +1090,6 @@ input[type="range"]::-moz-range-thumb {
 .compare-viewport.selected-view::after, .viewport.selected-view::after { content: ""; position: absolute; inset: 0; z-index: 3; pointer-events: none; border: 2px solid var(--accent); }
 
 .inspector:not(.editing-b) .b-only { display: none; }
+
+.precision-warning { color: #fbbf24; font-size: 11px; font-weight: 600; }
+.precision-warning[hidden] { display: none; }

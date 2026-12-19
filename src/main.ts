@@ -1,4 +1,5 @@
 import { analyzeOrbit, orbitToCsv } from "./analysis";
+import { precisionLimited, scaleBy } from "./zoom";
 import { renderGpuField } from "./gpu";
 import { computeOrbit, fetchAppInfo, isTauriRuntime, renderNativeField } from "./bridge";
 import { compileFormula, type CompiledFormula } from "./formula";
@@ -47,6 +48,8 @@ const orbitCtx = orbitCanvas.getContext("2d")!;
 const hudFormula = el<HTMLSpanElement>("hud-formula");
 const cursorCoord = el<HTMLSpanElement>("cursor-coord");
 const zoomReadout = el<HTMLSpanElement>("zoom-readout");
+const precisionWarningA = el<HTMLElement>("precision-warning-a");
+const precisionWarningB = el<HTMLElement>("precision-warning-b");
 const backendBadge = el<HTMLSpanElement>("backend-badge");
 const viewCoords = el<HTMLDivElement>("view-coords");
 const helpBtn = el<HTMLButtonElement>("help-btn");
@@ -311,7 +314,7 @@ function wireSelectedInspector(): void {
       } else {
         if (target.id === "reset-view") {
           const meta = PRESET_META[p.preset]; p.view = { centerRe: meta.defaultCenter.re, centerIm: meta.defaultCenter.im, scale: meta.defaultSpan / Math.max(compareViewport.clientWidth, 1) }; p.flipIm = meta.defaultFlipIm; flipImToggle.checked = p.flipIm;
-        } else p.view.scale = Math.max(1e-13, Math.min(baseScale * 100, p.view.scale * (target.id === "zoom-in" ? 0.5 : 2)));
+        } else p.view.scale = scaleBy(p.view.scale, target.id === "zoom-in" ? 0.5 : 2);
         redrawSelectedB(false, true);
       }
       return;
@@ -709,6 +712,8 @@ function syncHud(): void {
   hudFormula.textContent =
     state.preset === "custom" ? state.formula : meta.formulaDisplay;
   zoomReadout.textContent = formatZoom(state.view);
+  precisionWarningA.hidden = !precisionLimited(state.view);
+  precisionWarningB.hidden = !compareState || !precisionLimited(compareState.view);
   const flipNote = state.flipIm ? " · −Im↑" : "";
   if (activeView === "B" && compareState) {
     const b = compareState; viewCoords.textContent = `B center (${b.view.centerRe.toFixed(5)}, ${b.view.centerIm.toFixed(5)})${b.flipIm ? " · −Im↑" : ""}`;
@@ -1006,7 +1011,7 @@ function clearOrbitDisplay(): void {
 
 function zoomAt(screenX: number, screenY: number, factor: number, interactive = true): void {
   const before = screenToComplex(screenX, screenY);
-  const nextScale = Math.max(1e-14, Math.min(0.2, state.view.scale * factor));
+  const nextScale = scaleBy(state.view.scale, factor);
   state.view.scale = nextScale;
   state.view.centerRe = before.re - (screenX - viewportWidth * 0.5) * nextScale;
   state.view.centerIm = before.im - yAxisSign() * (screenY - viewportHeight * 0.5) * nextScale;
@@ -1036,14 +1041,14 @@ function animationStep(now: number): void {
   if (zoomHoldDir !== 0) {
     const rate = zoomHoldDir > 0 ? Math.exp(-1.15 * dt) : Math.exp(1.15 * dt);
     const before = screenToComplex(cursorScreenX, cursorScreenY);
-    const nextScale = Math.max(1e-14, Math.min(0.2, state.view.scale * rate));
+    const nextScale = scaleBy(state.view.scale, rate);
     state.view.scale = nextScale;
     state.view.centerRe = before.re - (cursorScreenX - viewportWidth * 0.5) * nextScale;
     state.view.centerIm =
       before.im - yAxisSign() * (cursorScreenY - viewportHeight * 0.5) * nextScale;
     needsRender = true;
   } else if (autopilotActive) {
-    if (state.view.scale <= 2e-13) autopilotDir = -1;
+    if (precisionLimited(state.view)) autopilotDir = -1;
     if (state.view.scale >= baseScale * 1.15) {
       autopilotDir = 1;
       autopilotTarget = null;
@@ -1068,7 +1073,7 @@ function animationStep(now: number): void {
     }
 
     const factor = autopilotDir > 0 ? Math.exp(-0.55 * dt) : Math.exp(0.75 * dt);
-    state.view.scale = Math.max(1e-13, Math.min(baseScale * 1.2, state.view.scale * factor));
+    state.view.scale = Math.min(baseScale * 1.2, scaleBy(state.view.scale, factor));
     needsRender = true;
   }
 
@@ -1542,7 +1547,7 @@ function wireEvents(): void {
     const x = e.clientX - rect.left - rect.width / 2, y = e.clientY - rect.top - rect.height / 2;
     const sign = compareState.flipIm ? 1 : -1;
     const old = compareState.view.scale;
-    const next = Math.max(1e-13, Math.min(baseScale * 100, old * Math.exp(e.deltaY * .0014)));
+    const next = scaleBy(old, Math.exp(e.deltaY * .0014));
     compareState.view.centerRe += x * (old - next);
     compareState.view.centerIm += sign * y * (old - next);
     compareState.view.scale = next;
@@ -1568,7 +1573,7 @@ function wireEvents(): void {
     if (before && after && before.distance > 1 && after.distance > 1) {
       const rect = compareViewport.getBoundingClientRect();
       const old = compareState.view.scale;
-      const next = Math.max(1e-13, Math.min(baseScale * 100, old * before.distance / after.distance));
+      const next = scaleBy(old, before.distance / after.distance);
       compareState.view.centerRe += (before.x - rect.left - rect.width / 2) * old - (after.x - rect.left - rect.width / 2) * next;
       compareState.view.centerIm += sign * ((before.y - rect.top - rect.height / 2) * old - (after.y - rect.top - rect.height / 2) * next);
       compareState.view.scale = next;
@@ -1834,7 +1839,7 @@ function wireEvents(): void {
     if (before && after && before.distance > 1 && after.distance > 1) {
       const rect = viewport.getBoundingClientRect();
       const anchor = screenToComplex(before.x - rect.left, before.y - rect.top);
-      state.view.scale = Math.max(1e-13, Math.min(baseScale * 100, state.view.scale * before.distance / after.distance));
+      state.view.scale = scaleBy(state.view.scale, before.distance / after.distance);
       state.view.centerRe = anchor.re - (after.x - rect.left - viewportWidth * 0.5) * state.view.scale;
       state.view.centerIm = anchor.im - yAxisSign() * (after.y - rect.top - viewportHeight * 0.5) * state.view.scale;
       touchMoved = true;
@@ -1993,7 +1998,7 @@ function wireEvents(): void {
       }
       if (k === "f") { compareState.flipIm = !compareState.flipIm; syncSelectedInspector(); redrawSelectedB(); return; }
       if (e.key === "+" || e.key === "=" || e.key === "-") {
-        compareState.view.scale = Math.max(1e-13, Math.min(baseScale * 100, compareState.view.scale * (e.key === "-" ? 2 : .5)));
+        compareState.view.scale = scaleBy(compareState.view.scale, e.key === "-" ? 2 : .5);
         redrawSelectedB(true, true); return;
       }
       if (["o", "a", "j", "c"].includes(k)) return;

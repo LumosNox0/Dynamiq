@@ -6,6 +6,7 @@ export function supportsGpu(p: RenderParams): boolean {
   return (p.preset === "mandelbrot" || p.preset === "julia") &&
     ["smooth", "bands", "binary"].includes(p.outcolorMode) &&
     p.maxIter >= 1 && p.maxIter <= 2048 && p.view.scale >= Math.max(1e-6, Math.max(Math.abs(p.view.centerRe), Math.abs(p.view.centerIm)) * 1e-6) &&
+    p.view.scale <= 1e10 && [p.view.centerRe, p.view.centerIm, p.juliaRe, p.juliaIm].every(v => Number.isFinite(v) && Math.abs(v) <= 1e12) &&
     Number.isFinite(p.bailoutRadius) && p.bailoutRadius >= 2;
 }
 

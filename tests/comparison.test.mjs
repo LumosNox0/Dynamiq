@@ -45,5 +45,25 @@ try {
  ev(get('fractal-canvas'),'pointermove',{pointerType:'touch',button:0,pointerId:9,clientX:30,clientY:20});
  ev(get('fractal-canvas'),'pointerup',{pointerType:'touch',button:0,pointerId:9,clientX:30,clientY:20}); await wait(30);
  assert.notEqual(get('view-coords').textContent,beforeTouch,'touch drag moves A');
+ get('compare-toggle').checked=false; ev(get('compare-toggle'),'change');
+ for (let i=0;i<60;i++) get('zoom-in').click();
+ await wait(300);
+ let span = Number(new URLSearchParams(w.location.hash.slice(1)).get('s'));
+ assert.ok(span / 80 < 1e-14, 'A can zoom past old hard cap');
+ assert.equal(get('precision-warning-a').hidden,false,'deep zoom warns about double precision');
+ for (let i=0;i<110;i++) get('zoom-out').click();
+ await wait(300);
+ span = Number(new URLSearchParams(w.location.hash.slice(1)).get('s'));
+ assert.ok(span / 80 > 0.2, 'A can zoom out past old hard cap');
+ assert.equal(get('precision-warning-a').hidden,true);
+ get('reset-view').click();
+ get('compare-toggle').checked=true; ev(get('compare-toggle'),'change');
+ ev(get('compare-canvas'),'pointerdown',{pointerType:'mouse',button:0,pointerId:20,clientX:20,clientY:20});
+ for (let i=0;i<60;i++) get('zoom-in').click();
+ await wait(60);
+ assert.equal(get('precision-warning-b').hidden,false,'B warns at deep zoom');
+ for (let i=0;i<60;i++) get('zoom-out').click();
+ await wait(60);
+ assert.equal(get('precision-warning-b').hidden,true,'B warning clears when zooming out');
  console.log('PASS selected views, B formula isolation, progressive rendering, divider, linked navigation and touch drag');
 } finally { await vite.close();dom.window.close(); }

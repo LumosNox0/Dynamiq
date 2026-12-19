@@ -46,6 +46,7 @@
             <span class="hud-label">zoom</span>
             <span class="hud-val" id="zoom-readout">1.00×</span>
           </span>
+          <span class="hud-item precision-warning" id="precision-warning-a" role="status" hidden title="Adjacent pixel coordinates may collapse at this zoom. Higher precision is not yet implemented.">f64 precision limit</span>
           <span class="hud-sep"></span>
           <span class="hud-item">
             <span class="hud-badge" id="backend-badge">Web · f64</span>
@@ -90,6 +91,7 @@
         <div class="compare-controls">
           <strong>View B</strong>
           <span id="compare-selected-label" class="hint">Click to select B</span>
+          <span class="precision-warning" id="precision-warning-b" role="status" hidden title="Adjacent pixel coordinates may collapse at this zoom. Higher precision is not yet implemented.">f64 precision limit</span>
           <label><input type="checkbox" id="compare-link" /> Link navigation</label>
           <button type="button" class="btn-secondary" id="compare-copy">Copy A settings</button>
         </div>
