@@ -1075,10 +1075,18 @@ input[type="range"]::-moz-range-thumb {
 .compare-controls label { font-size: 11px; color: var(--text-muted); }
 
 .compare-controls { max-height: calc(100% - 20px); overflow-y: auto; }
-.compare-controls summary { cursor: pointer; }
-.compare-parameters { display: grid; gap: 5px; margin-top: 6px; }
-.compare-parameters label { display: grid; gap: 2px; }
-.compare-parameters .mono-input { width: 100%; }
 
 .orbit-table-wrap { max-height: 180px; overflow: auto; }
 .orbit-card summary { cursor: pointer; color: var(--text-muted); }
+
+.inspector.editing-b .a-only, .inspector.editing-b [data-a-only="true"] { display: none !important; }
+.viewport-pair.split-active > .viewport { flex: 0 0 var(--split, 50%); }
+.viewport-pair.split-active > .compare-viewport { flex: 1 1 0; }
+.compare-divider { flex: 0 0 10px; background: var(--surface-raised); cursor: col-resize; touch-action: none; position: relative; z-index: 4; }
+.compare-divider[hidden] { display: none; }
+.compare-divider::after { content: ""; position: absolute; left: 4px; top: 0; width: 2px; height: 100%; background: var(--border-strong); }
+.compare-divider:hover::after, .compare-divider:focus-visible::after { background: var(--accent); }
+.viewport.selected-view, .compare-viewport.selected-view { box-shadow: inset 0 0 0 2px var(--accent); }
+.compare-viewport.selected-view::after, .viewport.selected-view::after { content: ""; position: absolute; inset: 0; z-index: 3; pointer-events: none; border: 2px solid var(--accent); }
+
+.inspector:not(.editing-b) .b-only { display: none; }

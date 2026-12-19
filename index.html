@@ -84,34 +84,14 @@
           </button>
         </div>
       </main>
+      <div id="compare-divider" class="compare-divider" role="separator" aria-label="Resize comparison views" aria-orientation="vertical" aria-valuemin="15" aria-valuemax="85" aria-valuenow="50" tabindex="0" hidden></div>
       <section class="compare-viewport" id="compare-viewport" aria-label="Complex plane viewport B" hidden>
         <canvas id="compare-canvas"></canvas>
         <div class="compare-controls">
           <strong>View B</strong>
-          <label>Preset <select id="compare-preset" class="select-input"></select></label>
-          <label>Palette <select id="compare-palette" class="select-input"></select></label>
+          <span id="compare-selected-label" class="hint">Click to select B</span>
           <label><input type="checkbox" id="compare-link" /> Link navigation</label>
           <button type="button" class="btn-secondary" id="compare-copy">Copy A settings</button>
-          <details><summary>View B parameters</summary>
-            <div class="compare-parameters">
-              <label>Formula <input class="mono-input" id="b-formula" type="text" /></label>
-              <label>Seed <select id="b-seed" class="select-input"><option value="auto">Auto</option><option value="zero">0</option><option value="c">c</option><option value="custom">Custom</option></select></label>
-              <label>z₀ real <input class="mono-input" id="b-z0-re" type="number" step="any" /></label>
-              <label>z₀ imaginary <input class="mono-input" id="b-z0-im" type="number" step="any" /></label>
-              <label>Julia c real <input class="mono-input" id="b-julia-re" type="number" step="any" /></label>
-              <label>Julia c imaginary <input class="mono-input" id="b-julia-im" type="number" step="any" /></label>
-              <label>Iterations <input class="mono-input" id="b-iter" type="number" min="16" max="2000" step="1" /></label>
-              <label>Bailout <input class="mono-input" id="b-bailout" type="number" min="2" max="100" step="any" /></label>
-              <label>Color mode <select id="b-outcolor" class="select-input"></select></label>
-              <label>Color phase (0–1) <input class="mono-input" id="b-phase" type="number" min="0" max="1" step="any" /></label>
-              <label><input id="b-flip" type="checkbox" /> Flip imaginary axis</label>
-              <label>Center real <input class="mono-input" id="b-center-re" type="number" step="any" /></label>
-              <label>Center imaginary <input class="mono-input" id="b-center-im" type="number" step="any" /></label>
-              <label>Scale (units/pixel) <input class="mono-input" id="b-scale" type="number" min="1e-13" step="any" /></label>
-              <button class="btn-secondary" type="button" id="b-apply">Apply B parameters</button>
-              <p id="b-error" class="error-msg" role="alert" hidden></p>
-            </div>
-          </details>
         </div>
       </section>
       </div>
@@ -119,7 +99,8 @@
       <aside class="inspector" id="inspector" aria-label="Fractal parameters">
         <section class="panel-section">
           <label class="switch-row"><span>A/B comparison</span><input type="checkbox" id="compare-toggle" /></label>
-          <p class="hint">Compare independently or link navigation. View B has independent parameters; link navigation if desired. Custom palette data is shared.</p>
+          <p class="hint" id="active-view-label" role="status">Editing view A</p>
+          <p class="hint">Click a view to select it. Drag the divider to resize; link navigation in view B. Custom palette data is shared.</p>
         </section>
         <section class="panel-section">
           <div class="section-head">
@@ -199,12 +180,12 @@
             <input id="flip-im-toggle" type="checkbox" />
           </label>
 
-          <label class="switch-row" title="Preview live Julia set at cursor position">
+          <label class="switch-row a-only" title="Preview live Julia set at cursor position">
             <span>Julia Preview PiP <kbd>J</kbd></span>
             <input id="julia-pip-toggle" type="checkbox" />
           </label>
 
-          <div class="field-group">
+          <div class="field-group a-only">
             <div class="field-label-row">
               <label for="cycle-speed-range">Color Cycle Speed</label>
               <span class="mini-val" id="cycle-speed-val">0.12×</span>
@@ -212,12 +193,12 @@
             <input id="cycle-speed-range" type="range" min="-0.8" max="0.8" step="0.02" value="0.12" />
           </div>
 
-          <div class="landmark-head">
+          <div class="landmark-head a-only">
             <span class="sub-label" id="landmarks-label">Landmarks · Mandelbrot</span>
             <button type="button" class="link-btn" id="rescan-landmarks" hidden title="Scan the current viewport for 6 new custom landmarks">Rescan view</button>
           </div>
-          <div class="preset-grid" id="bookmark-grid"></div>
-          <p class="hint" id="landmarks-hint" hidden></p>
+          <div class="preset-grid a-only" id="bookmark-grid"></div>
+          <p class="hint a-only" id="landmarks-hint" hidden></p>
         </section>
 
         <section class="panel-section">
@@ -246,10 +227,10 @@
           <div class="section-head">
             <h2>Color Mapping</h2>
           </div>
-          <label class="select-label" for="render-backend">Rendering backend</label>
-          <select id="render-backend" class="select-input"><option value="auto">Auto (Rust when available)</option><option value="gpu">GPU (WebGL2, experimental)</option><option value="rust">Rust (desktop)</option><option value="web">JavaScript</option></select>
-          <button type="button" class="btn-secondary" id="benchmark-render">Benchmark current view</button>
-          <p class="hint" id="benchmark-result" role="status" hidden></p>
+          <label class="select-label a-only" for="render-backend">Rendering backend</label>
+          <select id="render-backend" class="select-input a-only"><option value="auto">Auto (Rust when available)</option><option value="gpu">GPU (WebGL2, experimental)</option><option value="rust">Rust (desktop)</option><option value="web">JavaScript</option></select>
+          <button type="button" class="btn-secondary a-only" id="benchmark-render">Benchmark current view</button>
+          <p class="hint a-only" id="benchmark-result" role="status" hidden></p>
           <label class="select-label" for="outcolor-select">Outcoloring</label>
           <select id="outcolor-select" class="select-input" aria-label="Outcoloring mode">
             <option value="smooth" selected>Smooth (mu)</option>
@@ -261,11 +242,13 @@
             <option value="trap-max">Orbit Trap · Max</option>
             <option value="trap-mean">Orbit Trap · Mean</option>
           </select>
+          <label class="select-label b-only" for="b-color-phase">View B color phase</label>
+          <input class="b-only" id="b-color-phase" type="range" min="0" max="1" step="0.01" value="0" />
           <label class="select-label" for="palette-select">Palette</label>
           <select id="palette-select" class="select-input" aria-label="Color palette"></select>
           <div class="palette-preview" id="palette-preview" aria-hidden="true"></div>
 
-          <div class="field-group" id="palette-editor" hidden>
+          <div class="field-group a-only" id="palette-editor" hidden>
             <div class="sub-label">Custom Palette Editor</div>
             <label>
               <span class="editor-label">Name</span>
@@ -295,7 +278,7 @@
           </div>
         </section>
 
-        <section class="panel-section">
+        <section class="panel-section" data-a-only="true">
           <div class="section-head">
             <h2>Orbit Inspector</h2>
             <button type="button" class="link-btn" id="clear-orbit" hidden>Unpin</button>
@@ -332,7 +315,7 @@
           </div>
         </section>
 
-        <section class="panel-section">
+        <section class="panel-section" data-a-only="true">
           <div class="section-head">
             <h2>Share &amp; Saved Views</h2>
           </div>

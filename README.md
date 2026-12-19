@@ -35,7 +35,7 @@ Run `npm install`, `npm run dev -- --host 0.0.0.0`, `npm test`, and `npm run bui
 
 ### Comparison and touch
 
-Enable **A/B comparison** to open a second plane. View B has independent parameters, including formula, seed, coloring, Julia constant, iteration count and viewport. Expand View B parameters and press Apply; use **Copy A settings** to start from A, or **Link navigation** to keep centers and scale synchronized. Custom palette data is shared between views. Drag, scroll or pinch to navigate B.
+Enable **A/B comparison** to open a second plane. Click or interact with either view to select it; the inspector edits the selected view, including formula, seed, colors, Julia constant and iteration parameters. Custom expressions in B update as you type or when you press Apply. Drag the divider (or focus it and use the arrow keys) to resize the views. B renders a lower-resolution preview while navigating and refines after interaction. Use **Copy A settings** to start from A, or **Link navigation** to keep centers and scale synchronized. Drag, scroll or pinch to navigate either view. Custom palette data is shared. Orbit, landmarks, saved views and backend controls currently apply only to A and are hidden when B is selected; B supports its own zoom, reset and PNG export.
 
 On a touchscreen, drag the main plane with one finger and pinch with two fingers to zoom around the gesture midpoint. With Orbit Overlay enabled, tap to pin or unpin the sampled orbit. The orbit card reports the range and final magnitude and last step size; these numerical samples do not prove boundedness or convergence.
 

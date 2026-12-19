@@ -8,7 +8,7 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "test": "node tests/fractal.test.mjs"
+    "test": "node tests/fractal.test.mjs && node tests/comparison.test.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",
@@ -16,6 +16,7 @@
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.1",
+    "jsdom": "^31.3.0",
     "typescript": "~6.0.3",
     "vite": "^8.4.4"
   }
