@@ -45,4 +45,10 @@ The first native-rendering phase runs supported Mandelbrot, Julia, Burning Ship,
 
 The orbit inspector includes a table (first 100 sampled points), a complete CSV export, and approximate convergence or periodicity indicators. These are numerical heuristics, not mathematical proofs.
 
-Zooming is no longer restricted to the old fixed limits. The app warns when adjacent coordinates may collapse because its CPU renderers use double precision; zooming beyond that point does not add real detail. Arbitrary-precision deep-zoom rendering is not yet implemented. The GPU path falls back at deep zooms.
+Zooming is no longer restricted to the old fixed limits. The app warns when adjacent coordinates may collapse because its CPU renderers use double precision; zooming beyond that point does not add real detail. The ordinary A/B renderers remain double precision; the GPU path falls back at deep zooms.
+
+### Experimental high-precision Mandelbrot
+
+Use **Experimental Mandelbrot deep zoom** in Viewport & Export to open an independent 240×160 viewport. Enter decimal center coordinates and units per pixel as strings, set 32–512 decimal digits, then Render. Precision is increased automatically when the chosen scale needs extra guard digits. Zoom with the wheel or buttons, and pan by dragging; the view retains decimal precision through navigation. Save deep views locally or copy their links; these are separate from ordinary A/B views and bookmarks. Coordinates copied from an ordinary view cannot recover digits that were already lost to double precision.
+
+This first phase uses direct decimal arithmetic in a cancellable browser worker, including inside Tauri. It is limited to Mandelbrot, scale 1e-300 or larger, 2000 iterations, and 512 digits. It may be slow and results are rounded numerical approximations, not proven error bounds. Rust arbitrary-precision rendering, perturbation acceleration with glitch detection and fallback, Julia and other presets, and integration into the main A/B viewport remain future work.

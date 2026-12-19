@@ -6,6 +6,18 @@ try {
  globalThis.ImageData = class { constructor(data,width,height){this.data=data;this.width=width;this.height=height;} };
  for(const expr of ['z^2+c','pow(z,3)+c','tanh(z)+c','arg(z)+c','log10(z)+c','((z+1)^2)/(z)+c']) { let c=f.compileFormula(expr); let x=c.eval(.3,.2,-.4,.5); let y=c.evalWithDerivatives(.3,.2,-.4,.5).value; assert.ok(x.every(Number.isFinite),expr); assert.ok(x.every((n,i)=>Math.abs(n-y[i])<1e-9),expr); console.log(expr,x); }
  for(const bad of ['pow(z)','pow(z,2,3)','sin(z,2)']) assert.throws(()=>f.compileFormula(bad));
+ const deep = await v.ssrLoadModule('/src/deep-math.ts');
+ const deepView = { centerRe:'-2',centerIm:'0',scale:'1e-40',maxIter:256,digits:100 };
+ // Independently generated with Python decimal at 120-digit precision.
+ assert.deepEqual([...deep.renderDeepMandelbrot(deepView,5,2).iter],[68,68,69,70,70,68,68,69,256,256]);
+ const shifted = deep.panDeep(deepView,1,0);
+ assert.notEqual(shifted.centerRe,deepView.centerRe,'pan preserves changes beyond binary64');
+ assert.equal(deep.panDeep(shifted,-1,0).centerRe,'-2');
+ const anchored = deep.zoomDeep(deepView,0,0,4,2,'0.5');
+ assert.equal(anchored.centerRe,'-2.0000000000000000000000000000000000000001');
+ assert.equal(deep.normalizeDeepView({...deepView,digits:32}).digits,64);
+ assert.throws(()=>deep.normalizeDeepView({...deepView,scale:'1e-301'}));
+ assert.throws(()=>deep.normalizeDeepView({...deepView,centerRe:'NaN'}));
  const { clipSegment } = await v.ssrLoadModule('/src/geometry.ts');
  assert.deepEqual(clipSegment(-10,5,20,5,10,10), [0,5,10,5]);
  assert.equal(clipSegment(-10,-5,20,-5,10,10), null);

@@ -1,0 +1,11 @@
+import { renderDeepMandelbrot, type DeepView } from "./deep-math";
+
+self.onmessage = (event: MessageEvent<{ view: DeepView; width: number; height: number }>) => {
+  try {
+    const { view, width, height } = event.data;
+    const result = renderDeepMandelbrot(view, width, height, rows => self.postMessage({ type: "progress", rows, height }));
+    self.postMessage({ type: "complete", ...result }, { transfer: [result.iter.buffer, result.mu.buffer, result.sign.buffer] });
+  } catch (error) {
+    self.postMessage({ type: "error", message: error instanceof Error ? error.message : "Deep render failed." });
+  }
+};

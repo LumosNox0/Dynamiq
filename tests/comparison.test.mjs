@@ -7,6 +7,8 @@ const {window:w}=dom; let drawn=[]; let lastHash=0;
 class ImageData { constructor(data,width,height){Object.assign(this,{data,width,height});} }
 Object.assign(globalThis,{window:w, document:w.document, localStorage:w.localStorage, history:w.history, ImageData, Option:w.Option, HTMLElement:w.HTMLElement, HTMLInputElement:w.HTMLInputElement, HTMLSelectElement:w.HTMLSelectElement, requestAnimationFrame:cb=>setTimeout(()=>cb(performance.now()),5), cancelAnimationFrame:clearTimeout, ResizeObserver: class {observe(){}}});
 w.requestAnimationFrame=globalThis.requestAnimationFrame; w.cancelAnimationFrame=globalThis.cancelAnimationFrame;
+w.HTMLDialogElement.prototype.showModal=function(){this.setAttribute('open','')};
+w.HTMLDialogElement.prototype.close=function(){this.removeAttribute('open');this.dispatchEvent(new w.Event('close'))};
 w.HTMLCanvasElement.prototype.getContext=function(){return {putImageData(img){drawn.push(img.width); lastHash = img.data.reduce((h, v) => (h * 33 + v) >>> 0, 5381)},drawImage(){},clearRect(){},save(){},restore(){},setTransform(){},fillRect(){},beginPath(){},moveTo(){},lineTo(){},stroke(){},arc(){},fill(){}}};
 w.HTMLElement.prototype.getBoundingClientRect=function(){return {width:80,height:50,left:0,top:0,right:80,bottom:50,x:0,y:0,toJSON(){}}};
 Object.defineProperty(w.HTMLElement.prototype,'clientWidth',{get(){return 80}});
@@ -79,5 +81,26 @@ try {
  ev(get('fractal-canvas'),'pointerdown',{pointerType:'mouse',button:0,shiftKey:true,pointerId:31,clientX:30,clientY:20});
  ev(get('fractal-canvas'),'pointerup',{pointerType:'mouse',button:0,shiftKey:true,pointerId:31,clientX:30,clientY:20}); await wait(20);
  assert.equal(get('clear-orbit').hidden,false,'shift-click pins in zoom mode');
- console.log('PASS selected views, B formula isolation, progressive rendering, divider, linked navigation, touch and zoom-mode orbits');
+ const requests=[];
+ globalThis.Worker = class {
+   constructor(){this.terminated=false}
+   postMessage(request){requests.push(request); setTimeout(()=>{if (!this.terminated) this.onmessage?.({data:{type:'complete',iter:new Int32Array(240*160),mu:new Float32Array(240*160),sign:new Uint8Array(240*160)}})},5)}
+   terminate(){this.terminated=true}
+ };
+ get('deep-open').click();
+ assert.equal(get('deep-dialog').hasAttribute('open'),true);
+ get('deep-re').value='-2.0000000000000000000000000000000000000001'; get('deep-im').value='0'; get('deep-scale').value='1e-40';
+ get('deep-digits').value='100'; get('deep-iter').value='256'; get('deep-render').click(); await wait(30);
+ assert.equal(requests.at(-1).view.centerRe,'-2.0000000000000000000000000000000000000001');
+ assert.match(get('deep-status').textContent,/Rendered/);
+ get('deep-name').value='precise'; get('deep-save').click();
+ assert.match(w.localStorage.getItem('dynamiq.deepViews.v1'),/0000000000000000000001/);
+ get('deep-zoom-in').click(); assert.equal(requests.at(-1).view.scale,'5e-41');
+ get('deep-share').click(); await wait(20);
+ const link = new URL(get('deep-link').value); const linkedDeep=JSON.parse(new URLSearchParams(link.hash.slice(1)).get('dz'));
+ assert.equal(linkedDeep.centerRe,'-2.0000000000000000000000000000000000000001'); assert.equal(linkedDeep.scale,'5e-41');
+ const id=get('deep-saved').options[1].value; get('deep-saved').value=id; ev(get('deep-saved'),'change');
+ assert.equal(requests.at(-1).view.scale,'1e-40');
+ get('deep-close').click();
+ console.log('PASS selected views, B formula isolation, progressive rendering, divider, touch, orbit, deep-zoom navigation and persistence');
 } finally { await vite.close();dom.window.close(); }

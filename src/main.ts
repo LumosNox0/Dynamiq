@@ -1,4 +1,5 @@
 import { analyzeOrbit, orbitToCsv } from "./analysis";
+import { setupDeepZoom } from "./deep-ui";
 import { precisionLimited, scaleBy } from "./zoom";
 import { clipSegment } from "./geometry";
 import { renderGpuField } from "./gpu";
@@ -39,6 +40,7 @@ function el<T extends HTMLElement>(id: string): T {
   return node as T;
 }
 
+const initialDeepHash = window.location.hash;
 const appRoot = el<HTMLDivElement>("app");
 const viewport = document.querySelector<HTMLElement>(".viewport")!;
 const fractalCanvas = el<HTMLCanvasElement>("fractal-canvas");
@@ -1999,6 +2001,7 @@ function wireEvents(): void {
   );
 
   window.addEventListener("keydown", (e) => {
+    if (el<HTMLDialogElement>("deep-dialog").open) return;
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA") return;
 
@@ -2077,6 +2080,10 @@ function wireEvents(): void {
 }
 
 async function init(): Promise<void> {
+  setupDeepZoom(initialDeepHash, () => {
+    const selected = activeView === "B" && compareState ? compareState : state;
+    return { re: selected.view.centerRe, im: selected.view.centerIm, scale: selected.view.scale * (activeView === "B" ? compareViewport.clientWidth : viewportWidth) / 240 };
+  });
   buildPaletteControls();
   for (const j of JULIA_PRESETS) juliaPresetSelect.add(new Option(j.label, j.id));
   loadSavedViews(); renderSavedViews();
