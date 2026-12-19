@@ -6,6 +6,23 @@ try {
  globalThis.ImageData = class { constructor(data,width,height){this.data=data;this.width=width;this.height=height;} };
  for(const expr of ['z^2+c','pow(z,3)+c','tanh(z)+c','arg(z)+c','log10(z)+c','((z+1)^2)/(z)+c']) { let c=f.compileFormula(expr); let x=c.eval(.3,.2,-.4,.5); let y=c.evalWithDerivatives(.3,.2,-.4,.5).value; assert.ok(x.every(Number.isFinite),expr); assert.ok(x.every((n,i)=>Math.abs(n-y[i])<1e-9),expr); console.log(expr,x); }
  for(const bad of ['pow(z)','pow(z,2,3)','sin(z,2)']) assert.throws(()=>f.compileFormula(bad));
+ const deep = await v.ssrLoadModule('/src/deep-math.ts');
+ const deepView = { centerRe:'-2',centerIm:'0',scale:'1e-40',maxIter:256,digits:100 };
+ // Independently generated with Python decimal at 120-digit precision.
+ assert.deepEqual([...deep.renderDeepMandelbrot(deepView,5,2).iter],[68,68,69,70,70,68,68,69,256,256]);
+ const shifted = deep.panDeep(deepView,1,0);
+ assert.notEqual(shifted.centerRe,deepView.centerRe,'pan preserves changes beyond binary64');
+ assert.equal(deep.panDeep(shifted,-1,0).centerRe,'-2');
+ const anchored = deep.zoomDeep(deepView,0,0,4,2,'0.5');
+ assert.equal(anchored.centerRe,'-2.0000000000000000000000000000000000000001');
+ assert.equal(deep.normalizeDeepView({...deepView,digits:32}).digits,64);
+ assert.throws(()=>deep.normalizeDeepView({...deepView,scale:'1e-301'}));
+ assert.throws(()=>deep.normalizeDeepView({...deepView,centerRe:'NaN'}));
+ const { clipSegment } = await v.ssrLoadModule('/src/geometry.ts');
+ assert.deepEqual(clipSegment(-10,5,20,5,10,10), [0,5,10,5]);
+ assert.equal(clipSegment(-10,-5,20,-5,10,10), null);
+ assert.deepEqual(clipSegment(5,-5,5,15,10,10), [5,0,5,10]);
+ assert.equal(clipSegment(Infinity,0,1,1,10,10), null);
  const { analyzeOrbit, orbitToCsv } = await v.ssrLoadModule('/src/analysis.ts');
  const stats = analyzeOrbit({points:[{re:0,im:0},{re:3,im:4},{re:6,im:8}],escaped:true,escapeIter:2,source:'web'});
  assert.equal(stats.minMagnitude,0); assert.equal(stats.maxMagnitude,10); assert.equal(stats.finalMagnitude,10); assert.equal(stats.lastStep,5);
@@ -20,6 +37,14 @@ try {
  assert.equal(gpu.supportsGpu({...base, view:{...base.view,scale:1e-12}}), false);
  assert.equal(gpu.supportsGpu({...base,preset:'custom'}), false);
  assert.equal(gpu.supportsGpu({...base,outcolorMode:'distance'}), false);
+ assert.equal(gpu.supportsGpu({...base,view:{...base.view,scale:1e50}}), false);
+ const zoom = await v.ssrLoadModule('/src/zoom.ts');
+ assert.ok(zoom.scaleBy(1e-14, 0.1) < 1e-14);
+ assert.ok(zoom.scaleBy(0.2, 2) > 0.2);
+ assert.equal(zoom.scaleBy(1e100, 100), zoom.MAX_SCALE);
+ assert.equal(zoom.scaleBy(1e-300, 0.001), zoom.MIN_SCALE);
+ assert.equal(zoom.precisionLimited({centerRe:-0.75,centerIm:0,scale:1e-18}),true);
+ assert.equal(zoom.precisionLimited({centerRe:-0.75,centerIm:0,scale:1e-6}),false);
  assert.equal(gpu.renderGpuField(64,48,base), null); // No DOM/WebGL: graceful fallback.
  for (const preset of Object.keys(t.PRESET_META)) { const field=r.renderEscapeField(64,48,{...base,preset},f.compileFormula('z^2+c'),false); let u=new Set(field.iter).size; console.log(preset,'bands',u); assert.ok(u>2,preset); for (const mode of ['smooth','bands','binary','distance','angle','trap-min','trap-max','trap-mean']) {let image=r.colorizeEscapeField(field,'cobalt',mode); assert.equal(image.data.length,64*48*4); assert.ok(image.data.every(Number.isFinite));} }
  const a=r.renderEscapeField(64,48,{...base,preset:'mandelbrot'},null,false); const b=r.renderEscapeField(64,48,{...base,preset:'custom'},f.compileFormula('z^2+c'),false); assert.deepEqual(a.iter,b.iter); console.log('custom quadratic equals built-in');
