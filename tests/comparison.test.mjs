@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 const dom = new JSDOM(readFileSync('index.html','utf8'), {url:'http://localhost:1420/', pretendToBeVisual:true});
 const {window:w}=dom; let drawn=[]; let lastHash=0;
 class ImageData { constructor(data,width,height){Object.assign(this,{data,width,height});} }
-Object.assign(globalThis,{window:w, document:w.document, localStorage:w.localStorage, history:w.history, ImageData, Option:w.Option, HTMLElement:w.HTMLElement, HTMLInputElement:w.HTMLInputElement, HTMLSelectElement:w.HTMLSelectElement, requestAnimationFrame:cb=>setTimeout(cb,1), cancelAnimationFrame:clearTimeout, ResizeObserver: class {observe(){}}});
+Object.assign(globalThis,{window:w, document:w.document, localStorage:w.localStorage, history:w.history, ImageData, Option:w.Option, HTMLElement:w.HTMLElement, HTMLInputElement:w.HTMLInputElement, HTMLSelectElement:w.HTMLSelectElement, requestAnimationFrame:cb=>setTimeout(()=>cb(performance.now()),5), cancelAnimationFrame:clearTimeout, ResizeObserver: class {observe(){}}});
 w.requestAnimationFrame=globalThis.requestAnimationFrame; w.cancelAnimationFrame=globalThis.cancelAnimationFrame;
 w.HTMLCanvasElement.prototype.getContext=function(){return {putImageData(img){drawn.push(img.width); lastHash = img.data.reduce((h, v) => (h * 33 + v) >>> 0, 5381)},drawImage(){},clearRect(){},save(){},restore(){},setTransform(){},fillRect(){},beginPath(){},moveTo(){},lineTo(){},stroke(){},arc(){},fill(){}}};
 w.HTMLElement.prototype.getBoundingClientRect=function(){return {width:80,height:50,left:0,top:0,right:80,bottom:50,x:0,y:0,toJSON(){}}};
@@ -65,5 +65,19 @@ try {
  for (let i=0;i<60;i++) get('zoom-out').click();
  await wait(60);
  assert.equal(get('precision-warning-b').hidden,true,'B warning clears when zooming out');
- console.log('PASS selected views, B formula isolation, progressive rendering, divider, linked navigation and touch drag');
+ get('compare-toggle').checked=false; ev(get('compare-toggle'),'change');
+ get('reset-view').click();
+ get('orbit-toggle').checked=true; ev(get('orbit-toggle'),'change'); await wait(20);
+ assert.equal(get('orbit-card').hidden,false,'orbit appears immediately when enabled');
+ get('nav-zoom').click();
+ assert.match(get('orbit-hint').textContent, /Shift-click/);
+ ev(get('fractal-canvas'),'pointermove',{pointerType:'mouse',button:0,clientX:30,clientY:20}); await wait(20);
+ const beforeZoom=get('zoom-readout').textContent;
+ ev(get('fractal-canvas'),'pointerdown',{pointerType:'mouse',button:0,pointerId:30,clientX:30,clientY:20}); await wait(80);
+ ev(get('fractal-canvas'),'pointerup',{pointerType:'mouse',button:0,pointerId:30,clientX:30,clientY:20}); await wait(20);
+ assert.notEqual(get('zoom-readout').textContent,beforeZoom,'hold to zoom works with orbit enabled');
+ ev(get('fractal-canvas'),'pointerdown',{pointerType:'mouse',button:0,shiftKey:true,pointerId:31,clientX:30,clientY:20});
+ ev(get('fractal-canvas'),'pointerup',{pointerType:'mouse',button:0,shiftKey:true,pointerId:31,clientX:30,clientY:20}); await wait(20);
+ assert.equal(get('clear-orbit').hidden,false,'shift-click pins in zoom mode');
+ console.log('PASS selected views, B formula isolation, progressive rendering, divider, linked navigation, touch and zoom-mode orbits');
 } finally { await vite.close();dom.window.close(); }

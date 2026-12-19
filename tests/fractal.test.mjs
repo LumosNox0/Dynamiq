@@ -6,6 +6,11 @@ try {
  globalThis.ImageData = class { constructor(data,width,height){this.data=data;this.width=width;this.height=height;} };
  for(const expr of ['z^2+c','pow(z,3)+c','tanh(z)+c','arg(z)+c','log10(z)+c','((z+1)^2)/(z)+c']) { let c=f.compileFormula(expr); let x=c.eval(.3,.2,-.4,.5); let y=c.evalWithDerivatives(.3,.2,-.4,.5).value; assert.ok(x.every(Number.isFinite),expr); assert.ok(x.every((n,i)=>Math.abs(n-y[i])<1e-9),expr); console.log(expr,x); }
  for(const bad of ['pow(z)','pow(z,2,3)','sin(z,2)']) assert.throws(()=>f.compileFormula(bad));
+ const { clipSegment } = await v.ssrLoadModule('/src/geometry.ts');
+ assert.deepEqual(clipSegment(-10,5,20,5,10,10), [0,5,10,5]);
+ assert.equal(clipSegment(-10,-5,20,-5,10,10), null);
+ assert.deepEqual(clipSegment(5,-5,5,15,10,10), [5,0,5,10]);
+ assert.equal(clipSegment(Infinity,0,1,1,10,10), null);
  const { analyzeOrbit, orbitToCsv } = await v.ssrLoadModule('/src/analysis.ts');
  const stats = analyzeOrbit({points:[{re:0,im:0},{re:3,im:4},{re:6,im:8}],escaped:true,escapeIter:2,source:'web'});
  assert.equal(stats.minMagnitude,0); assert.equal(stats.maxMagnitude,10); assert.equal(stats.finalMagnitude,10); assert.equal(stats.lastStep,5);
