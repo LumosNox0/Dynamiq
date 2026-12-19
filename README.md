@@ -35,10 +35,12 @@ Run `npm install`, `npm run dev -- --host 0.0.0.0`, `npm test`, and `npm run bui
 
 ### Comparison and touch
 
-Enable **A/B comparison** to open a second plane. View B has its own preset, palette and navigation; use **Copy A settings** to start from A, or **Link navigation** to keep centers and scale synchronized. Other rendering parameters in B are copied from A when you press Copy A settings. Drag and scroll to navigate B.
+Enable **A/B comparison** to open a second plane. View B has independent parameters, including formula, seed, coloring, Julia constant, iteration count and viewport. Expand View B parameters and press Apply; use **Copy A settings** to start from A, or **Link navigation** to keep centers and scale synchronized. Custom palette data is shared between views. Drag, scroll or pinch to navigate B.
 
 On a touchscreen, drag the main plane with one finger and pinch with two fingers to zoom around the gesture midpoint. With Orbit Overlay enabled, tap to pin or unpin the sampled orbit. The orbit card reports the range and final magnitude and last step size; these numerical samples do not prove boundedness or convergence.
 
 ### Rendering backend
 
-The first native-rendering phase runs supported Mandelbrot, Julia, Burning Ship, Tricorn and cubic Multibrot fields on a Rust background worker in the Tauri app for smooth, bands and binary coloring. Other presets, custom expressions, advanced coloring, oversized requests and the browser use the existing JavaScript renderer. Interactive previews and view B also use JavaScript. GPU rendering is not implemented yet.
+The first native-rendering phase runs supported Mandelbrot, Julia, Burning Ship, Tricorn and cubic Multibrot fields on a Rust background worker in the Tauri app for smooth, bands and binary coloring. Other presets, custom expressions, advanced coloring, oversized requests and the browser use the existing JavaScript renderer. Interactive previews and view B also use JavaScript. The optional experimental WebGL2 backend supports Mandelbrot and Julia with smooth, bands and binary coloring at moderate zoom. It uses float32 and falls back when precision or features are unsuitable. Select a backend in Color Mapping; the badge shows what actually rendered. The benchmark button measures one 320×180 field render per available backend, including GPU/Rust transfer but excluding colorization; compare results on the target device rather than assuming the GPU is faster.
+
+The orbit inspector includes a table (first 100 sampled points), a complete CSV export, and approximate convergence or periodicity indicators. These are numerical heuristics, not mathematical proofs.

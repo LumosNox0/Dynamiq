@@ -92,6 +92,26 @@
           <label>Palette <select id="compare-palette" class="select-input"></select></label>
           <label><input type="checkbox" id="compare-link" /> Link navigation</label>
           <button type="button" class="btn-secondary" id="compare-copy">Copy A settings</button>
+          <details><summary>View B parameters</summary>
+            <div class="compare-parameters">
+              <label>Formula <input class="mono-input" id="b-formula" type="text" /></label>
+              <label>Seed <select id="b-seed" class="select-input"><option value="auto">Auto</option><option value="zero">0</option><option value="c">c</option><option value="custom">Custom</option></select></label>
+              <label>z₀ real <input class="mono-input" id="b-z0-re" type="number" step="any" /></label>
+              <label>z₀ imaginary <input class="mono-input" id="b-z0-im" type="number" step="any" /></label>
+              <label>Julia c real <input class="mono-input" id="b-julia-re" type="number" step="any" /></label>
+              <label>Julia c imaginary <input class="mono-input" id="b-julia-im" type="number" step="any" /></label>
+              <label>Iterations <input class="mono-input" id="b-iter" type="number" min="16" max="2000" step="1" /></label>
+              <label>Bailout <input class="mono-input" id="b-bailout" type="number" min="2" max="100" step="any" /></label>
+              <label>Color mode <select id="b-outcolor" class="select-input"></select></label>
+              <label>Color phase (0–1) <input class="mono-input" id="b-phase" type="number" min="0" max="1" step="any" /></label>
+              <label><input id="b-flip" type="checkbox" /> Flip imaginary axis</label>
+              <label>Center real <input class="mono-input" id="b-center-re" type="number" step="any" /></label>
+              <label>Center imaginary <input class="mono-input" id="b-center-im" type="number" step="any" /></label>
+              <label>Scale (units/pixel) <input class="mono-input" id="b-scale" type="number" min="1e-13" step="any" /></label>
+              <button class="btn-secondary" type="button" id="b-apply">Apply B parameters</button>
+              <p id="b-error" class="error-msg" role="alert" hidden></p>
+            </div>
+          </details>
         </div>
       </section>
       </div>
@@ -99,7 +119,7 @@
       <aside class="inspector" id="inspector" aria-label="Fractal parameters">
         <section class="panel-section">
           <label class="switch-row"><span>A/B comparison</span><input type="checkbox" id="compare-toggle" /></label>
-          <p class="hint">Compare independently or link navigation. View B uses its own preset and palette.</p>
+          <p class="hint">Compare independently or link navigation. View B has independent parameters; link navigation if desired. Custom palette data is shared.</p>
         </section>
         <section class="panel-section">
           <div class="section-head">
@@ -226,6 +246,10 @@
           <div class="section-head">
             <h2>Color Mapping</h2>
           </div>
+          <label class="select-label" for="render-backend">Rendering backend</label>
+          <select id="render-backend" class="select-input"><option value="auto">Auto (Rust when available)</option><option value="gpu">GPU (WebGL2, experimental)</option><option value="rust">Rust (desktop)</option><option value="web">JavaScript</option></select>
+          <button type="button" class="btn-secondary" id="benchmark-render">Benchmark current view</button>
+          <p class="hint" id="benchmark-result" role="status" hidden></p>
           <label class="select-label" for="outcolor-select">Outcoloring</label>
           <select id="outcolor-select" class="select-input" aria-label="Outcoloring mode">
             <option value="smooth" selected>Smooth (mu)</option>
@@ -299,7 +323,12 @@
             <div class="orbit-row"><span>Final |z|</span><code id="orbit-final">—</code></div>
             <div class="orbit-row"><span>Min / max |z|</span><code id="orbit-range">—</code></div>
             <div class="orbit-row"><span>Last step |Δz|</span><code id="orbit-delta">—</code></div>
-            <p class="hint">Statistics describe the sampled orbit; they do not prove boundedness or convergence.</p>
+            <div class="orbit-row"><span>Pattern</span><code id="orbit-pattern">—</code></div>
+            <p class="hint">Indicators are approximate and do not prove boundedness, convergence, or periodicity.</p>
+            <button type="button" class="btn-secondary" id="orbit-export">Export orbit CSV</button>
+            <p class="hint" id="orbit-export-status" role="status" hidden></p>
+            <textarea id="orbit-export-text" class="mono-input palette-import" rows="4" readonly aria-label="Orbit CSV" hidden></textarea>
+            <details><summary>Orbit table (first 100 points)</summary><div class="orbit-table-wrap"><table class="help-table"><thead><tr><th>n</th><th>Real</th><th>Imaginary</th><th>|z|</th></tr></thead><tbody id="orbit-table-body"></tbody></table></div></details>
           </div>
         </section>
 
