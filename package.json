@@ -8,7 +8,8 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "test": "node tests/fractal.test.mjs && node tests/comparison.test.mjs"
+    "test": "node tests/fractal.test.mjs && node tests/comparison.test.mjs && node tests/workspace.test.mjs",
+    "test:browser": "node tests/workspace.browser.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",
@@ -18,6 +19,7 @@
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.1",
     "jsdom": "^31.3.0",
+    "playwright-core": "^1.66.1",
     "typescript": "~6.0.3",
     "vite": "^8.4.4"
   }

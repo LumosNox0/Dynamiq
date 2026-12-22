@@ -1,0 +1,58 @@
+// Optional real-browser integration test: set CHROMIUM_PATH to a Chromium executable.
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright-core';
+import { createServer } from 'vite';
+
+const server = await createServer({server:{host:'127.0.0.1', port:0, strictPort:false}});
+await server.listen();
+const port = server.httpServer.address().port;
+let browser;
+try {
+ browser = await chromium.launch({headless:true, ...(process.env.CHROMIUM_PATH ? {executablePath:process.env.CHROMIUM_PATH} : {}), args:['--no-sandbox','--disable-dev-shm-usage']});
+ const page = await browser.newPage({viewport:{width:1300,height:800},acceptDownloads:true});
+ const errors=[]; page.on('pageerror', e => errors.push(e.message));
+ await page.goto(`http://127.0.0.1:${port}/`,{waitUntil:'networkidle'});
+ const inspector = page.locator('.workspace-inspector-slot');
+ await inspector.locator('#preset-select').waitFor();
+ assert.equal(await page.getByText('A/B comparison').isVisible(), false);
+ const cells=page.locator('.workspace-cell'); const frame0=cells.nth(0).locator('iframe');
+ const canvas0=frame0.contentFrame().locator('#fractal-canvas');
+ assert.ok(await canvas0.evaluate(e=>e.getBoundingClientRect().height)>700,'canvas fills its area');
+ await cells.nth(0).getByRole('button',{name:'Split left and right'}).click();
+ await inspector.locator('#preset-select').waitFor();
+ const frame1=cells.nth(1).locator('iframe'); const canvas1=frame1.contentFrame().locator('#fractal-canvas');
+ await inspector.locator('#preset-select').selectOption('tricorn');
+ await canvas0.click({position:{x:140,y:180}});
+ assert.equal(await inspector.locator('#preset-select').inputValue(),'mandelbrot','each view owns its state');
+ await cells.nth(0).locator('input[type=checkbox]').check(); await cells.nth(1).locator('input[type=checkbox]').check();
+ await canvas0.hover({position:{x:150,y:150}}); await page.mouse.wheel(0,-100); await page.waitForTimeout(300);
+ const view=f=>f.evaluate(x=>x.contentWindow.workspaceEditor.view());
+ const a=await view(frame0), b=await view(frame1);
+ assert.ok(Math.abs(a.centerRe-b.centerRe)<1e-10 && Math.abs(a.scale-b.scale)<1e-10,'linked navigation');
+ await cells.nth(1).locator('input[type=checkbox]').uncheck(); const old=await view(frame1);
+ await canvas0.hover({position:{x:150,y:150}}); await page.mouse.wheel(0,-90); await page.waitForTimeout(250);
+ assert.deepEqual(await view(frame1),old,'unlinked view remains independent');
+ const divider=page.locator('[role=separator]').first(), rect=await divider.boundingBox(), before=await cells.nth(0).boundingBox();
+ await page.mouse.move(rect.x+rect.width/2,rect.y+100); await page.mouse.down(); await page.mouse.move(rect.x+80,rect.y+100,{steps:5}); await page.mouse.up(); await page.waitForTimeout(200);
+ assert.ok((await cells.nth(0).boundingBox()).width>before.width+30,'divider drag resizes');
+ await canvas1.click({position:{x:100,y:120}}); await inspector.locator('#orbit-toggle').check(); await page.waitForTimeout(200);
+ assert.equal(await inspector.locator('#orbit-card').isVisible(),true,'orbit in second view');
+ const download=page.waitForEvent('download'); await inspector.locator('#export-png').click();
+ assert.match((await download).suggestedFilename(),/\.png$/);
+ await inspector.locator('#deep-open').click(); await frame1.contentFrame().locator('#deep-dialog[open]').waitFor(); await frame1.contentFrame().locator('#deep-close').click();
+ await inspector.locator('#formula-input').fill('z^4+c'); await inspector.locator('#apply-formula').click();
+ assert.equal(await inspector.locator('#preset-select').inputValue(),'custom');
+ await cells.nth(1).getByRole('button',{name:'Split top and bottom'}).click(); await inspector.locator('#preset-select').waitFor();
+ assert.equal(await inspector.locator('#formula-input').inputValue(),'z^4+c','nested split copies source');
+ const vertical = page.locator('[role=separator][aria-orientation=horizontal]');
+ const vr = await vertical.boundingBox(), firstHeight=(await cells.nth(1).boundingBox()).height;
+ await page.mouse.move(vr.x+100,vr.y+vr.height/2); await page.mouse.down(); await page.mouse.move(vr.x+100,vr.y+60,{steps:4}); await page.mouse.up();
+ assert.ok((await cells.nth(1).boundingBox()).height>firstHeight+25,'vertical divider drag resizes');
+ await cells.nth(0).getByRole('button',{name:'Close view'}).click();
+ assert.equal(await cells.count(),2,'the initial view can be closed');
+ await page.getByRole('button',{name:'Toggle controls'}).click();
+ assert.equal(await page.getByRole('button',{name:'Toggle controls'}).getAttribute('aria-expanded'),'false');
+ await page.getByRole('button',{name:'Toggle controls'}).click();
+ assert.deepEqual(errors,[]);
+ console.log('PASS browser workspace: split, copy, selected inspector, link, resize, orbit, export, deep zoom, close');
+} finally { await browser?.close(); await server.close(); }
