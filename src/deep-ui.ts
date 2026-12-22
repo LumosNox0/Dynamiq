@@ -5,7 +5,7 @@ const WIDTH = 240, HEIGHT = 160;
 const STORAGE_KEY = "dynamiq.deepViews.v1";
 type SavedDeep = { id: string; name: string; view: DeepView };
 
-/** Independent experimental viewport; it does not mutate the ordinary A/B f64 views. */
+/** Independent experimental viewport; it does not mutate the ordinary f64 views. */
 export function setupDeepZoom(initialHash: string, currentView: () => { re: number; im: number; scale: number }): void {
   const get = <T extends HTMLElement>(id: string): T => {
     const element = document.getElementById(id); if (!element) throw new Error(`Missing #${id}`); return element as T;
@@ -113,7 +113,7 @@ export function setupDeepZoom(initialHash: string, currentView: () => { re: numb
   get<HTMLButtonElement>("deep-share").addEventListener("click", async () => {
     try {
       const v = readView(), url = new URL(window.location.href), params = new URLSearchParams(url.hash.slice(1));
-      params.set("dz", JSON.stringify(v)); url.hash = params.toString(); linkText.value = url.toString(); linkText.hidden = false;
+      url.searchParams.delete("workspace-area"); params.set("dz", JSON.stringify(v)); url.hash = params.toString(); linkText.value = url.toString(); linkText.hidden = false;
       try { await navigator.clipboard.writeText(url.toString()); status.textContent = "Deep-view link copied."; }
       catch { status.textContent = "Copy the deep-view link below."; }
     } catch (error) { fail(error); }

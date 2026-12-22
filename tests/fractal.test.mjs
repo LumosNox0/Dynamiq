@@ -6,6 +6,20 @@ try {
  globalThis.ImageData = class { constructor(data,width,height){this.data=data;this.width=width;this.height=height;} };
  for(const expr of ['z^2+c','pow(z,3)+c','tanh(z)+c','arg(z)+c','log10(z)+c','((z+1)^2)/(z)+c']) { let c=f.compileFormula(expr); let x=c.eval(.3,.2,-.4,.5); let y=c.evalWithDerivatives(.3,.2,-.4,.5).value; assert.ok(x.every(Number.isFinite),expr); assert.ok(x.every((n,i)=>Math.abs(n-y[i])<1e-9),expr); console.log(expr,x); }
  for(const bad of ['pow(z)','pow(z,2,3)','sin(z,2)']) assert.throws(()=>f.compileFormula(bad));
+ const workspace = await v.ssrLoadModule('/src/workspace.ts');
+ let tree = workspace.area('1');
+ tree = workspace.splitArea(tree, '1', 'horizontal', '2', 's1');
+ tree = workspace.splitArea(tree, '2', 'vertical', '3', 's2');
+ assert.deepEqual(workspace.areas(tree).map(a => a.id), ['1', '2', '3']);
+ assert.equal(workspace.findArea(tree, '3').editor, 'fractal');
+ assert.equal(workspace.findArea(tree, 'missing'), null);
+ tree = workspace.setSplitRatio(tree, 's2', 2);
+ assert.equal(tree.second.ratio, 0.9);
+ assert.equal(workspace.setSplitRatio(tree, 's2', NaN).second.ratio, 0.9);
+ tree = workspace.closeArea(tree, '1');
+ assert.deepEqual(workspace.areas(tree).map(a => a.id), ['2', '3']);
+ tree = workspace.closeArea(tree, '2');
+ assert.equal(workspace.closeArea(tree, '3').id, '3');
  const deep = await v.ssrLoadModule('/src/deep-math.ts');
  const deepView = { centerRe:'-2',centerIm:'0',scale:'1e-40',maxIter:256,digits:100 };
  // Independently generated with Python decimal at 120-digit precision.

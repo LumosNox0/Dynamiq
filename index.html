@@ -117,7 +117,7 @@
             <option value="newton">Newton</option><option value="custom">Custom Expression</option>
           </select>
 
-          <div class="field-group" id="custom-formula-group" hidden>
+          <div class="field-group" id="custom-formula-group">
             <div class="field-label-row">
               <label for="formula-input">z<sub>n+1</sub> =</label>
               <button type="button" class="link-btn" id="formula-help-link">Syntax &amp; functions</button>
@@ -137,6 +137,8 @@
               Vars: <code>z</code>, <code>c</code>, <code>i</code>, <code>pi</code>, <code>e</code> ·
               Fn: <code>sin</code>, <code>cos</code>, <code>exp</code>, <code>ln</code>, <code>conj</code>, <code>abs</code>, <code>re</code>, <code>im</code>
             </p>
+            <p class="hint">Presets are detected from their displayed formulas (ignoring spaces and case). Julia uses fixed <code>c0</code>; Phoenix uses the previous iterate <code>z_prev</code>. These symbols are available only in those presets.</p>
+            <div id="custom-seed-controls" hidden>
             <label class="select-label" for="seed-select">Initial z<sub>0</sub> Seed</label>
             <select id="seed-select" class="select-input"><option value="auto">Auto (0, or c on pole)</option><option value="zero">0</option><option value="c">c (pixel coordinate)</option><option value="custom">Custom point</option></select>
             <div class="dual-inputs" id="custom-z0-group" hidden>
@@ -150,6 +152,7 @@
               </label>
             </div>
             <p class="hint seed-note" id="seed-note" hidden></p>
+            </div>
             <p class="error-msg" id="formula-error" hidden></p>
           </div>
 
@@ -371,7 +374,7 @@
           <label>Saved deep views <select id="deep-saved" class="select-input"><option value="">Select saved view…</option></select></label>
           <button id="deep-delete" class="btn-secondary" type="button">Delete selected</button>
           <textarea id="deep-link" class="mono-input palette-import" rows="3" readonly aria-label="Deep zoom link" hidden></textarea>
-          <p class="hint">Mandelbrot only. Direct decimal iteration can be slow; 512 digits maximum. Starting coordinates from A/B are already limited to double precision; enter exact values here when needed. Results are rounded numerical approximations. No perturbation acceleration yet. This view is separate from A/B and ordinary bookmarks.</p>
+          <p class="hint">Mandelbrot only. Direct decimal iteration can be slow; 512 digits maximum. Starting coordinates from the selected view are already limited to double precision; enter exact values here when needed. Results are rounded numerical approximations. No perturbation acceleration yet. This view is separate from ordinary views and bookmarks.</p>
         </div>
       </div>
     </dialog>
@@ -581,6 +584,6 @@
       </div>
     </dialog>
 
-    <script type="module" src="/src/main.ts"></script>
+    <script type="module" src="/src/entry.ts"></script>
   </body>
 </html>

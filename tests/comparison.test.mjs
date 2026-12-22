@@ -19,9 +19,26 @@ const ev=(el,type,props={})=>{const e=new w.Event(type,{bubbles:true,cancelable:
 try {
  await vite.ssrLoadModule('/src/main.ts'); await wait(100);
  const get=id=>w.document.getElementById(id);
+ assert.equal(get('custom-formula-group').hidden, false, 'formula visible for built-in presets');
+ assert.equal(get('formula-input').value, 'z^2 + c');
+ get('preset-select').value='tricorn'; ev(get('preset-select'),'change');
+ assert.equal(get('formula-input').value, 'conj(z)^2 + c');
+ get('formula-input').value=' z^3 + c '; ev(get('formula-input'),'input'); await wait(340);
+ assert.equal(get('preset-select').value, 'multibrot3', 'typing detects a preset');
+ get('formula-input').value='z^4+c'; ev(get('apply-formula'),'click');
+ assert.equal(get('preset-select').value, 'custom', 'other valid formulas select custom');
+ get('formula-input').value='z^('; ev(get('apply-formula'),'click');
+ assert.equal(get('preset-select').value, 'custom'); assert.equal(get('formula-error').hidden, false);
+ get('preset-select').value='phoenix'; ev(get('preset-select'),'change');
+ assert.match(get('formula-input').value, /z_prev/); ev(get('apply-formula'),'click');
+ assert.equal(get('formula-error').hidden, true, 'built-in-only Phoenix notation is accepted');
+ get('preset-select').value='mandelbrot'; ev(get('preset-select'),'change');
  get('compare-toggle').checked=true;ev(get('compare-toggle'),'change'); await wait(70);
  ev(get('compare-canvas'),'pointerdown',{pointerType:'mouse',button:0,pointerId:1});
  assert.equal(get('active-view-label').textContent.includes('B'),true);
+ get('preset-select').value='julia'; ev(get('preset-select'),'change');
+ assert.equal(get('formula-input').value, 'z^2 + c0'); ev(get('apply-formula'),'click');
+ assert.equal(get('formula-error').hidden, true);
  get('preset-select').value='custom';ev(get('preset-select'),'change');
  get('formula-input').value='z^3+c'; ev(get('formula-input'),'input'); await wait(330);
  assert.equal(get('formula-error').hidden,true);

@@ -1,3 +1,4 @@
+import { detectPresetFormula, formulaForPreset } from "./preset-formulas";
 import { analyzeOrbit, orbitToCsv } from "./analysis";
 import { setupDeepZoom } from "./deep-ui";
 import { precisionLimited, scaleBy } from "./zoom";
@@ -97,7 +98,7 @@ const outcolorSelect = el<HTMLSelectElement>("outcolor-select");
 const renderBackend = el<HTMLSelectElement>("render-backend");
 const benchmarkRender = el<HTMLButtonElement>("benchmark-render");
 const benchmarkResult = el<HTMLParagraphElement>("benchmark-result");
-const customFormulaGroup = el<HTMLDivElement>("custom-formula-group");
+const customSeedControls = el<HTMLDivElement>("custom-seed-controls");
 const formulaInput = el<HTMLInputElement>("formula-input");
 const applyFormulaBtn = el<HTMLButtonElement>("apply-formula");
 const formulaError = el<HTMLParagraphElement>("formula-error");
@@ -251,8 +252,8 @@ function syncSelectedInspector(): void {
   compareSelectedLabel.textContent = activeView === "B" ? "View B selected" : "Click to select B";
   viewport.classList.toggle("selected-view", compareToggle.checked && activeView === "A");
   compareViewport.classList.toggle("selected-view", compareToggle.checked && activeView === "B");
-  presetSelect.value = p.preset; customFormulaGroup.hidden = p.preset !== "custom"; juliaGroup.hidden = p.preset !== "julia";
-  formulaInput.value = p.formula; formulaError.hidden = true; formulaError.textContent = "";
+  presetSelect.value = p.preset; customSeedControls.hidden = p.preset !== "custom"; juliaGroup.hidden = p.preset !== "julia";
+  formulaInput.value = formulaForPreset(p.preset, p.formula); formulaError.hidden = true; formulaError.textContent = "";
   seedSelect.value = p.customSeedMode; customZ0Group.hidden = p.customSeedMode !== "custom";
   customZ0ReInput.value = String(p.customZ0Re); customZ0ImInput.value = String(p.customZ0Im);
   juliaReInput.value = String(p.juliaRe); juliaImInput.value = String(p.juliaIm);
@@ -284,8 +285,16 @@ function redrawSelectedB(interactive = false, syncView = false): void {
 function applyBFormula(): void {
   if (!compareState) return;
   try {
-    const formula = compileFormula(formulaInput.value);
-    compareFormula = formula; compareState.formula = formula.source;
+    const preset = detectPresetFormula(formulaInput.value);
+    if (preset) {
+      compareState.preset = preset;
+    } else {
+      const formula = compileFormula(formulaInput.value);
+      compareFormula = formula; compareState.formula = formula.source; compareState.preset = "custom";
+    }
+    presetSelect.value = compareState.preset;
+    customSeedControls.hidden = compareState.preset !== "custom";
+    juliaGroup.hidden = compareState.preset !== "julia";
     formulaError.hidden = true; formulaError.textContent = "";
     redrawSelectedB(false);
   } catch (error) {
@@ -330,8 +339,6 @@ function wireSelectedInspector(): void {
     if (target.id === "apply-formula" && type === "click") { if (formulaTimer !== null) clearTimeout(formulaTimer); applyBFormula(); return; }
     if (target.id === "preset-select" && type === "change") {
       p.preset = presetSelect.value as PresetId;
-      const meta = PRESET_META[p.preset]; p.flipIm = meta.defaultFlipIm;
-      if (!compareLink.checked) p.view = { centerRe: meta.defaultCenter.re, centerIm: meta.defaultCenter.im, scale: meta.defaultSpan / Math.max(compareViewport.clientWidth, 1) };
       syncSelectedInspector(); redrawSelectedB(false); return;
     }
     if (target.id === "outcolor-select" && type === "change") p.outcolorMode = outcolorSelect.value as OutcolorMode;
@@ -562,7 +569,7 @@ function applySavedView(sv: SavedView): void {
   setAutopilot(false);
   state.preset = sv.preset;
   presetSelect.value = sv.preset;
-  customFormulaGroup.hidden = sv.preset !== "custom";
+  customSeedControls.hidden = sv.preset !== "custom";
   juliaGroup.hidden = sv.preset !== "julia";
   if (sv.preset === "custom") {
     try {
@@ -573,6 +580,7 @@ function applySavedView(sv: SavedView): void {
       // Keep current formula
     }
   }
+  formulaInput.value = formulaForPreset(sv.preset, state.formula);
   state.customSeedMode = sv.customSeedMode;
   seedSelect.value = sv.customSeedMode;
   customZ0Group.hidden = sv.customSeedMode !== "custom";
@@ -842,6 +850,11 @@ async function computeAndDraw(resolutionFactor: number): Promise<void> {
 }
 
 function scheduleRender(interactive = false): void {
+  if (window.parent !== window) {
+    const host = window.parent as Window & { workspaceNavigationChanged?: (id: string, view: ViewState) => void };
+    const id = new URLSearchParams(window.location.search).get("workspace-area");
+    if (id) host.workspaceNavigationChanged?.(id, { ...state.view });
+  }
   renderGeneration++;
   scheduleComparison(interactive);
   syncHash();
@@ -1162,7 +1175,9 @@ function resizeCanvases(): void {
 function setPreset(preset: PresetId, reset = true): void {
   state.preset = preset;
   presetSelect.value = preset;
-  customFormulaGroup.hidden = preset !== "custom";
+  formulaInput.value = formulaForPreset(preset, state.formula);
+  formulaError.hidden = true; formulaError.textContent = "";
+  customSeedControls.hidden = preset !== "custom";
   juliaGroup.hidden = preset !== "julia";
   if (reset) {
     resetViewForPreset(preset, true);
@@ -1205,7 +1220,8 @@ function applyBookmark(bm: Bookmark): void {
   setAutopilot(false);
   state.preset = bm.preset;
   presetSelect.value = bm.preset;
-  customFormulaGroup.hidden = bm.preset !== "custom";
+  formulaInput.value = formulaForPreset(bm.preset, state.formula);
+  customSeedControls.hidden = bm.preset !== "custom";
   juliaGroup.hidden = bm.preset !== "julia";
 
   if (bm.juliaRe !== undefined && bm.juliaIm !== undefined) {
@@ -1405,14 +1421,16 @@ function exportHighDpiPng(): void {
 
 function applyCustomFormula(): void {
   try {
-    compiledFormula = compileFormula(formulaInput.value);
-    state.formula = compiledFormula.source;
+    const preset = detectPresetFormula(formulaInput.value);
+    if (preset) {
+      setPreset(preset, false);
+    } else {
+      compiledFormula = compileFormula(formulaInput.value);
+      state.formula = compiledFormula.source;
+      setPreset("custom", false);
+    }
     formulaError.hidden = true;
     formulaError.textContent = "";
-    syncSeedNote();
-    resetViewForPreset("custom", false);
-    runAutoLandmarks(false);
-    scheduleRender(false);
     if (orbitEnabled && (pinnedPoint ?? lastOrbitPoint)) {
       void updateOrbitAt((pinnedPoint ?? lastOrbitPoint)!);
     }
@@ -1641,7 +1659,7 @@ function wireEvents(): void {
     }
   });
   paletteImportBtn.addEventListener("click", () => { if (paletteImportText.hidden) { paletteImportText.hidden=false; paletteImportText.focus(); return; } try { updatePalette(validatePaletteJson(JSON.parse(paletteImportText.value))); paletteImportText.hidden=true; } catch (err) { paletteError.textContent = err instanceof Error ? err.message : "Invalid JSON"; paletteError.hidden=false; } });
-  copyLinkBtn.addEventListener("click", async () => { const url = new URL(window.location.href); url.hash = encodeStateToHash(); try { await navigator.clipboard.writeText(url.toString()); shareStatus.textContent = "Link copied."; } catch { shareStatus.textContent = `Copy this link: ${url}`; } shareStatus.hidden = false; });
+  copyLinkBtn.addEventListener("click", async () => { const url = new URL(window.location.href); url.searchParams.delete("workspace-area"); url.hash = encodeStateToHash(); try { await navigator.clipboard.writeText(url.toString()); shareStatus.textContent = "Link copied."; } catch { shareStatus.textContent = `Copy this link: ${url}`; } shareStatus.hidden = false; });
   saveViewBtn.addEventListener("click", () => { const name = savedNameInput.value.trim() || `${PRESET_META[state.preset].label} view`; savedViews.unshift(snapshotCurrentView(name)); persistSavedViews(); renderSavedViews(); savedNameInput.value=""; });
 
   helpBtn.addEventListener("click", () => openHelpDialog());
@@ -1678,7 +1696,7 @@ function wireEvents(): void {
       if (activeView === "B" && compareState) { compareState.preset = "custom"; syncSelectedInspector(); formulaInput.value = expr; applyBFormula(); helpDialog.close(); return; }
       state.preset = "custom";
       presetSelect.value = "custom";
-      customFormulaGroup.hidden = false;
+      customSeedControls.hidden = false;
       juliaGroup.hidden = true;
       setAutopilot(false);
       updateJuliaPipVisibility();
@@ -1721,13 +1739,18 @@ function wireEvents(): void {
   juliaPipCanvas.addEventListener("click", openJuliaAtCursor);
   juliaPipOpen.addEventListener("click", openJuliaAtCursor);
 
-  presetSelect.addEventListener("change", () => { setAutopilot(false); setPreset(presetSelect.value as PresetId, true); });
+  presetSelect.addEventListener("change", () => { setAutopilot(false); setPreset(presetSelect.value as PresetId, false); });
   outcolorSelect.addEventListener("change", () => setOutcolorMode(outcolorSelect.value as OutcolorMode));
   paletteSelect.addEventListener("change", () => setPalette(paletteSelect.value as PaletteId));
 
-  applyFormulaBtn.addEventListener("click", applyCustomFormula);
+  let formulaTimerA: number | null = null;
+  formulaInput.addEventListener("input", () => {
+    if (formulaTimerA !== null) clearTimeout(formulaTimerA);
+    formulaTimerA = window.setTimeout(() => { formulaTimerA = null; if (activeView === "A") applyCustomFormula(); }, 300);
+  });
+  applyFormulaBtn.addEventListener("click", () => { if (formulaTimerA !== null) clearTimeout(formulaTimerA); applyCustomFormula(); });
   formulaInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") applyCustomFormula();
+    if (e.key === "Enter") { if (formulaTimerA !== null) clearTimeout(formulaTimerA); applyCustomFormula(); }
   });
 
   seedSelect.addEventListener("change", () => {
@@ -2094,7 +2117,8 @@ async function init(): Promise<void> {
   viewportHeight = Math.max(1, Math.floor(rect.height));
   resetViewForPreset(state.preset, true);
   applyHashToState();
-  presetSelect.value = state.preset; customFormulaGroup.hidden = state.preset !== "custom"; juliaGroup.hidden = state.preset !== "julia";
+  formulaInput.value = formulaForPreset(state.preset, state.formula);
+  presetSelect.value = state.preset; customSeedControls.hidden = state.preset !== "custom"; juliaGroup.hidden = state.preset !== "julia";
   seedSelect.value = state.customSeedMode; customZ0Group.hidden = state.customSeedMode !== "custom";
   customZ0ReInput.value = String(state.customZ0Re); customZ0ImInput.value = String(state.customZ0Im);
   juliaReInput.value = String(state.juliaRe); juliaImInput.value = String(state.juliaIm);
@@ -2113,4 +2137,19 @@ async function init(): Promise<void> {
   }
 }
 
-void init();
+void init().then(() => {
+  if (!new URLSearchParams(window.location.search).has("workspace-area")) return;
+  const api = {
+    inspector,
+    hash: () => encodeStateToHash(),
+    view: () => ({ ...state.view }),
+    setView: (view: ViewState) => { state.view = { ...view }; scheduleRender(false); },
+  };
+  (window as Window & { workspaceEditor?: typeof api }).workspaceEditor = api;
+  const host = window.parent as Window & { workspaceEditorReady?: (id: string) => void; workspaceSelect?: (id: string) => void };
+  const id = new URLSearchParams(window.location.search).get("workspace-area")!;
+  document.addEventListener("pointerdown", () => host.workspaceSelect?.(id), true);
+  document.addEventListener("focusin", () => host.workspaceSelect?.(id), true);
+  document.addEventListener("wheel", () => host.workspaceSelect?.(id), { capture: true, passive: true });
+  host.workspaceEditorReady?.(id);
+});

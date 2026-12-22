@@ -1,0 +1,45 @@
+import { readFileSync } from 'node:fs';
+import { createServer } from 'vite';
+import { JSDOM } from 'jsdom';
+import assert from 'node:assert/strict';
+const dom = new JSDOM(readFileSync('index.html','utf8'), {url:'http://localhost:1420/', pretendToBeVisual:true});
+const {window:w}=dom;
+Object.assign(globalThis, {window:w, document:w.document, HTMLElement:w.HTMLElement});
+const vite = await createServer({server:{middlewareMode:true},appType:'custom'});
+try {
+ await vite.ssrLoadModule('/src/workspace-ui.ts');
+ const getCells = () => [...w.document.querySelectorAll('.workspace-cell')];
+ const setApi = (index, center = 0) => {
+   const frame = getCells()[index].querySelector('iframe');
+   const inspector = frame.contentDocument.createElement('aside'); inspector.className='inspector';
+   const input = frame.contentDocument.createElement('input'); inspector.append(input);
+   const state = {centerRe:center,centerIm:0,scale:0.1};
+   frame.contentWindow.workspaceEditor = {inspector, hash:()=>`#cr=${center}`, view:()=>({...state}), setView(v){Object.assign(state,v);w.workspaceNavigationChanged(`view-${index+1}`, v)}};
+   w.workspaceEditorReady(`view-${index+1}`); return {inspector,input,state};
+ };
+ const a = setApi(0);
+ assert.equal(w.document.querySelector('.workspace-inspector-slot .inspector'),a.inspector,'selected inspector shown');
+ const buttons = c => [...c.querySelectorAll('button')];
+ buttons(getCells()[0])[0].click();
+ assert.equal(getCells().length,2,'split adds a real iframe editor');
+ assert.match(getCells()[1].querySelector('iframe').src, /workspace-area=view-2/);
+ assert.match(getCells()[1].querySelector('iframe').src, /#cr=0/,'new view gets source snapshot');
+ const b = setApi(1, 1);
+ assert.equal(w.document.querySelector('.workspace-inspector-slot .inspector'),b.inspector);
+ buttons(getCells()[1])[1].click(); assert.equal(getCells().length,3,'any view can be split vertically');
+ const c = setApi(2, 2);
+ assert.equal(w.document.querySelector('.workspace-inspector-slot .inspector'),c.inspector);
+ w.workspaceSelect('view-1'); assert.equal(w.document.querySelector('.workspace-inspector-slot .inspector'),a.inspector);
+ const linked = getCells().map(cell => cell.querySelector('input[type=checkbox]'));
+ linked[0].checked=true; linked[1].checked=true;
+ w.workspaceNavigationChanged('view-1',{centerRe:42,centerIm:1,scale:0.2});
+ assert.equal(b.state.centerRe,42); assert.equal(c.state.centerRe,2,'unlinked view remains independent');
+ const divider = w.document.querySelector('[role=separator]');
+ const old = getCells()[0].style.width;
+ divider.dispatchEvent(new w.KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));
+ assert.notEqual(getCells()[0].style.width,old,'keyboard resizes divider');
+ w.workspaceSelect('view-3'); buttons(getCells()[2])[2].click();
+ assert.equal(getCells().length,2); assert.equal(w.document.querySelector('.workspace-inspector-slot .inspector'),b.inspector,'closing selects neighbor');
+ buttons(getCells()[1])[2].click(); buttons(getCells()[0])[2].click(); assert.equal(getCells().length,1,'last view stays open');
+ console.log('PASS workspace UI: split, nested split, select, link, divider and close');
+} finally { await vite.close(); dom.window.close(); }
