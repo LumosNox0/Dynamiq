@@ -30,7 +30,30 @@ try {
  const anchored = deep.zoomDeep(deepView,0,0,4,2,'0.5');
  assert.equal(anchored.centerRe,'-2.0000000000000000000000000000000000000001');
  assert.equal(deep.normalizeDeepView({...deepView,digits:32}).digits,64);
- assert.throws(()=>deep.normalizeDeepView({...deepView,scale:'1e-301'}));
+ const ultra = deep.normalizeDeepView({...deepView,scale:'1e-700',digits:32});
+ assert.equal(ultra.digits,724);
+ assert.notEqual(deep.panDeep(ultra,1,0).centerRe, ultra.centerRe, 'pan preserves precision past 512 digits');
+ assert.equal(deep.panDeep(deep.panDeep(ultra,1,0),-1,0).centerRe, '-2');
+ // Independently generated using Python decimal at 800 digits.
+ assert.deepEqual([...deep.renderDeepMandelbrot({...ultra, maxIter:2000},2,2).iter], [1165,1165,1165,2000]);
+ assert.throws(()=>deep.normalizeDeepView({...deepView,scale:'1e-100000'}), /needs more/);
+ assert.throws(()=>deep.normalizeDeepView({...deepView,scale:'0'}));
+ // Reuse is restricted to exactly matching samples and iteration settings.
+ const original = {...deepView, centerRe:'-0.75', centerIm:'0.1', scale:'1e-40', digits:100, maxIter:32};
+ const field = deep.renderDeepMandelbrot(original, 6, 4);
+ const shiftedRight = deep.panDeep(original, 1, 0);
+ assert.deepEqual(deep.deepReuseOffset(original, shiftedRight, 6, 4), {x:-1,y:0});
+ const fresh = deep.renderDeepMandelbrot(shiftedRight, 6, 4);
+ const reused = deep.renderDeepMandelbrot(shiftedRight, 6, 4, undefined, {view:original,field});
+ assert.deepEqual([...reused.iter], [...fresh.iter]);
+ assert.deepEqual([...reused.mu], [...fresh.mu]);
+ assert.deepEqual([...reused.sign], [...fresh.sign]);
+ const marked = {...field, iter:field.iter.slice()}; marked.iter[0] = -123;
+ assert.equal(deep.renderDeepMandelbrot(shiftedRight,6,4,undefined,{view:original,field:marked}).iter[1],-123,'matching old pixel reused');
+ assert.equal(deep.deepReuseOffset(original, deep.panDeep(original,0.5,0),6,4),null,'fractional shifts are not reused');
+ assert.equal(deep.deepReuseOffset(original, {...shiftedRight,maxIter:64},6,4),null,'iteration changes invalidate cache');
+ assert.equal(deep.deepReuseOffset(original, {...shiftedRight,digits:101},6,4),null,'precision changes invalidate cache');
+ assert.equal(deep.deepReuseOffset(original, deep.zoomDeep(original,3,2,6,4,'0.5'),6,4),null,'zoom changes invalidate cache');
  assert.throws(()=>deep.normalizeDeepView({...deepView,centerRe:'NaN'}));
  const { clipSegment } = await v.ssrLoadModule('/src/geometry.ts');
  assert.deepEqual(clipSegment(-10,5,20,5,10,10), [0,5,10,5]);

@@ -48,6 +48,9 @@ jobs:
             npm install
           }
 
+      - name: Test Rust backend
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+
       - name: Build Tauri app (Windows)
         uses: tauri-apps/tauri-action@v1
         env:

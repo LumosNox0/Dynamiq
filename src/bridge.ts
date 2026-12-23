@@ -98,3 +98,25 @@ export async function renderNativeField(
     nativeRenderBusy = false;
   }
 }
+
+/** Decimal-string request for the experimental native Mandelbrot renderer.
+ * Rendered orbit values are rounded fixed-point approximations, not proofs. */
+export interface NativeDeepRequest {
+  requestId: string;
+  centerRe: string;
+  centerIm: string;
+  scale: string;
+  digits: number;
+  maxIter: number;
+  width: number;
+  height: number;
+}
+export interface NativeDeepField { iter: number[]; mu: number[]; sign: number[]; }
+export async function renderNativeDeep(request: NativeDeepRequest): Promise<NativeDeepField> {
+  if (!isTauriRuntime()) throw new Error("Native deep rendering requires the Tauri runtime.");
+  return invoke<NativeDeepField>("render_deep_field", { request });
+}
+export async function cancelNativeDeep(requestId: string): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>("cancel_deep_field", { requestId });
+}

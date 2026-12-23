@@ -12,7 +12,6 @@ import {
   discoverCustomLandmarks,
   findAutopilotTarget,
   renderEscapeField,
-  renderJuliaPreview,
   resolveCustomSeed,
   type EscapeField,
 } from "./fractal";
@@ -77,13 +76,6 @@ const navPanBtn = el<HTMLButtonElement>("nav-pan");
 const navZoomBtn = el<HTMLButtonElement>("nav-zoom");
 const autopilotBtn = el<HTMLButtonElement>("autopilot-btn");
 const cycleBtn = el<HTMLButtonElement>("cycle-btn");
-
-const juliaPip = el<HTMLDivElement>("julia-pip");
-const juliaPipCanvas = el<HTMLCanvasElement>("julia-pip-canvas");
-const juliaPipCtx = juliaPipCanvas.getContext("2d")!;
-const juliaPipCoord = el<HTMLSpanElement>("julia-pip-coord");
-const juliaPipOpen = el<HTMLButtonElement>("julia-pip-open");
-const juliaPipToggle = el<HTMLInputElement>("julia-pip-toggle");
 
 const flipImToggle = el<HTMLInputElement>("flip-im-toggle");
 const cycleSpeedRange = el<HTMLInputElement>("cycle-speed-range");
@@ -378,9 +370,6 @@ let cursorScreenX = 400;
 let cursorScreenY = 300;
 let cursorComplexPt: ComplexPoint = { re: -0.5, im: 0 };
 
-let juliaPipEnabled = false;
-let juliaPipTimer: number | null = null;
-
 let orbitEnabled = false;
 let pinnedPoint: ComplexPoint | null = null;
 let lastOrbitPoint: ComplexPoint | null = null;
@@ -626,7 +615,6 @@ function applySavedView(sv: SavedView): void {
   } else {
     renderBookmarks();
   }
-  updateJuliaPipVisibility();
   syncHash();
   scheduleRender(false);
   if (orbitEnabled && (pinnedPoint ?? lastOrbitPoint)) {
@@ -731,38 +719,6 @@ function syncHud(): void {
   } else viewCoords.textContent = `center (${state.view.centerRe.toFixed(5)}, ${state.view.centerIm.toFixed(5)})${flipNote}`;
 }
 
-function updateJuliaPipVisibility(): void {
-  const supported = state.preset !== "julia" && state.preset !== "custom";
-  juliaPip.hidden = !(juliaPipEnabled && supported);
-  if (juliaPipEnabled && supported) {
-    drawJuliaPip();
-  }
-}
-
-function drawJuliaPip(): void {
-  if (juliaPip.hidden) return;
-  const img = renderJuliaPreview(
-    128,
-    state.preset,
-    cursorComplexPt.re,
-    cursorComplexPt.im,
-    state.palette,
-    colorPhase,
-    state.flipIm,
-    84,
-  );
-  juliaPipCtx.putImageData(img, 0, 0);
-  juliaPipCoord.textContent = formatComplex(cursorComplexPt.re, cursorComplexPt.im, 3);
-}
-
-function scheduleJuliaPip(): void {
-  if (juliaPip.hidden || juliaPipTimer !== null) return;
-  juliaPipTimer = window.setTimeout(() => {
-    juliaPipTimer = null;
-    drawJuliaPip();
-  }, 24);
-}
-
 /**
  * XaoS-inspired instant frame reprojection: transforms the previous rendered buffer
  * onto the main canvas immediately so zoom/pan motion has zero blank frames before refinement.
@@ -814,9 +770,6 @@ function recolorOnly(): void {
     return;
   }
   paintField(cachedField);
-  if (!juliaPip.hidden) {
-    drawJuliaPip();
-  }
 }
 
 let renderGeneration = 0;
@@ -1189,7 +1142,6 @@ function setPreset(preset: PresetId, reset = true): void {
     syncSeedNote();
     renderBookmarks();
   }
-  updateJuliaPipVisibility();
   scheduleRender(false);
   if (orbitEnabled && (pinnedPoint ?? lastOrbitPoint)) {
     void updateOrbitAt((pinnedPoint ?? lastOrbitPoint)!);
@@ -1256,7 +1208,6 @@ function applyBookmark(bm: Bookmark): void {
     scale: bm.span / Math.max(viewportWidth, 1),
   };
 
-  updateJuliaPipVisibility();
   scheduleRender(false);
 }
 
@@ -1438,14 +1389,6 @@ function applyCustomFormula(): void {
     formulaError.hidden = false;
     formulaError.textContent = err instanceof Error ? err.message : "Invalid formula.";
   }
-}
-
-function openJuliaAtCursor(): void {
-  state.juliaRe = Number(cursorComplexPt.re.toFixed(6));
-  state.juliaIm = Number(cursorComplexPt.im.toFixed(6));
-  juliaReInput.value = String(state.juliaRe);
-  juliaImInput.value = String(state.juliaIm);
-  setPreset("julia", true);
 }
 
 function setPanelCollapsed(collapsed: boolean): void {
@@ -1699,7 +1642,6 @@ function wireEvents(): void {
       customSeedControls.hidden = false;
       juliaGroup.hidden = true;
       setAutopilot(false);
-      updateJuliaPipVisibility();
       applyCustomFormula();
       helpDialog.close();
     });
@@ -1729,15 +1671,7 @@ function wireEvents(): void {
       runAutoLandmarks(true);
     }
     scheduleRender(false);
-    if (!juliaPip.hidden) drawJuliaPip();
   });
-
-  juliaPipToggle.addEventListener("change", () => {
-    juliaPipEnabled = juliaPipToggle.checked;
-    updateJuliaPipVisibility();
-  });
-  juliaPipCanvas.addEventListener("click", openJuliaAtCursor);
-  juliaPipOpen.addEventListener("click", openJuliaAtCursor);
 
   presetSelect.addEventListener("change", () => { setAutopilot(false); setPreset(presetSelect.value as PresetId, false); });
   outcolorSelect.addEventListener("change", () => setOutcolorMode(outcolorSelect.value as OutcolorMode));
@@ -1868,7 +1802,7 @@ function wireEvents(): void {
   };
   viewport.addEventListener("pointerdown", (e) => {
     if (e.pointerType !== "touch") return;
-    if ((e.target as HTMLElement).closest(".hud-controls, .hud-top-right, .julia-pip, .panel-toggle")) return;
+    if ((e.target as HTMLElement).closest(".hud-controls, .hud-top-right, .panel-toggle")) return;
     if (autopilotActive) setAutopilot(false);
     if (touches.size === 0) { touchMoved = false; touchMulti = false; touchStart = { x: e.clientX, y: e.clientY }; }
     touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -1914,7 +1848,7 @@ function wireEvents(): void {
 
   viewport.addEventListener("pointerdown", (e) => {
     if (e.pointerType === "touch") return;
-    if ((e.target as HTMLElement).closest(".hud-controls, .hud-top-right, .julia-pip, .panel-toggle")) return;
+    if ((e.target as HTMLElement).closest(".hud-controls, .hud-top-right, .panel-toggle")) return;
     const rect = viewport.getBoundingClientRect();
     cursorScreenX = e.clientX - rect.left;
     cursorScreenY = e.clientY - rect.top;
@@ -1961,8 +1895,6 @@ function wireEvents(): void {
       scheduleRender(true);
       return;
     }
-
-    scheduleJuliaPip();
 
     if (orbitEnabled && !pinnedPoint) {
       void updateOrbitAt(pt);
@@ -2049,7 +1981,7 @@ function wireEvents(): void {
         compareState.view.scale = scaleBy(compareState.view.scale, e.key === "-" ? 2 : .5);
         redrawSelectedB(true, true); return;
       }
-      if (["o", "a", "j", "c"].includes(k)) return;
+      if (["o", "a", "c"].includes(k)) return;
     }
     if (k === "r") {
       setAutopilot(false);
@@ -2062,10 +1994,6 @@ function wireEvents(): void {
       setCycling(!cycling);
     } else if (k === "a") {
       setAutopilot(!autopilotActive);
-    } else if (k === "j") {
-      juliaPipToggle.checked = !juliaPipToggle.checked;
-      juliaPipEnabled = juliaPipToggle.checked;
-      updateJuliaPipVisibility();
     } else if (k === "f" && e.shiftKey) {
       e.preventDefault();
       void toggleFullscreen();
@@ -2078,7 +2006,6 @@ function wireEvents(): void {
         runAutoLandmarks(true);
       }
       scheduleRender(false);
-      if (!juliaPip.hidden) drawJuliaPip();
     } else if (k === "h") {
       panelToggle.click();
     } else if (e.key === "+" || e.key === "=") {
@@ -2126,7 +2053,7 @@ async function init(): Promise<void> {
   maxIterNum.value = maxIterRange.value = String(state.maxIter); bailoutNum.value = bailoutRange.value = String(state.bailoutRadius);
   outcolorSelect.value = state.outcolorMode; flipImToggle.checked = state.flipIm;
   buildPaletteControls(); paletteEditor.hidden = state.palette !== "custom"; if (state.palette === "custom") renderPaletteEditor();
-  syncSeedNote(); renderBookmarks(); updateJuliaPipVisibility();
+  syncSeedNote(); renderBookmarks();
   resizeCanvases();
 
   const info = await fetchAppInfo();

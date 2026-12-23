@@ -1,3 +1,5 @@
+mod deep;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize)]
@@ -131,7 +133,8 @@ fn compute_orbit(request: OrbitRequest) -> Result<OrbitResponse, String> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![get_app_info, compute_orbit, render_escape_field])
+        .manage(deep::DeepJobs::default())
+        .invoke_handler(tauri::generate_handler![get_app_info, compute_orbit, render_escape_field, deep::render_deep_field, deep::cancel_deep_field])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
