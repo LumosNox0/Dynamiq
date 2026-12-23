@@ -1,5 +1,5 @@
 import { colorizeEscapeField, type EscapeField } from "./fractal";
-import { normalizeDeepView, panDeep, zoomDeep, type DeepView } from "./deep-math";
+import { deepReuseOffset, normalizeDeepView, panDeep, zoomDeep, type DeepField, type DeepView } from "./deep-math";
 
 const WIDTH = 240, HEIGHT = 160;
 const STORAGE_KEY = "dynamiq.deepViews.v1";
@@ -18,6 +18,7 @@ export function setupDeepZoom(initialHash: string, currentView: () => { re: numb
   let view: DeepView | null = null;
   let worker: Worker | null = null;
   let generation = 0;
+  let lastField: { view: DeepView; field: DeepField } | null = null;
   let views: SavedDeep[] = [];
   let dragging: { id: number; x: number; y: number; moved: boolean } | null = null;
 
@@ -48,10 +49,13 @@ export function setupDeepZoom(initialHash: string, currentView: () => { re: numb
         const field: EscapeField = { width: WIDTH, height: HEIGHT, maxIter: view.maxIter, view: { centerRe: 0, centerIm: 0, scale: 1 }, flipIm: false,
           iter: data.iter, mu: data.mu, sign: data.sign, trapMin: new Float32Array(n), trapMax: new Float32Array(n), trapMean: new Float32Array(n), angle: new Float32Array(n), dist: new Float32Array(n) };
         canvas.getContext("2d")!.putImageData(colorizeEscapeField(field, "cobalt", "smooth"), 0, 0);
+        lastField = { view: { ...view }, field: { iter: data.iter, mu: data.mu, sign: data.sign } };
         status.textContent = `Rendered ${WIDTH}×${HEIGHT} · ${view.digits} decimal digits · ${view.maxIter} iterations`;
         worker = null; newWorker.terminate();
       };
-      newWorker.postMessage({ view, width: WIDTH, height: HEIGHT });
+      const reusable = lastField && deepReuseOffset(lastField.view, view, WIDTH, HEIGHT) ? lastField : null;
+      // Structured cloning preserves the displayed cache if a render is cancelled.
+      newWorker.postMessage({ view, width: WIDTH, height: HEIGHT, reuse: reusable ?? undefined });
     } catch (error) { stop(); fail(error); }
   };
   const renderFields = () => { try { render(readView()); } catch (error) { fail(error); } };
@@ -120,6 +124,6 @@ export function setupDeepZoom(initialHash: string, currentView: () => { re: numb
   });
   try {
     const encoded = new URLSearchParams(initialHash.slice(1)).get("dz");
-    if (encoded && encoded.length <= 4096) { view = normalizeDeepView(JSON.parse(encoded) as DeepView); showView(view); dialog.showModal(); render(view); }
+    if (encoded && encoded.length <= 300_000) { view = normalizeDeepView(JSON.parse(encoded) as DeepView); showView(view); dialog.showModal(); render(view); }
   } catch { status.textContent = "The deep-view link is invalid."; }
 }

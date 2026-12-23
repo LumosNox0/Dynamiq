@@ -21,6 +21,9 @@ try {
  await cells.nth(0).getByRole('button',{name:'Split left and right'}).click();
  await inspector.locator('#preset-select').waitFor();
  const frame1=cells.nth(1).locator('iframe'); const canvas1=frame1.contentFrame().locator('#fractal-canvas');
+ await inspector.locator('#preset-select').selectOption('julia');
+ assert.equal(await inspector.locator('#julia-group').isVisible(),true,'Julia parameters remain available');
+ assert.equal(await inspector.locator('#julia-pip-toggle').count(),0,'Julia preview was removed');
  await inspector.locator('#preset-select').selectOption('tricorn');
  await canvas0.click({position:{x:140,y:180}});
  assert.equal(await inspector.locator('#preset-select').inputValue(),'mandelbrot','each view owns its state');
@@ -39,7 +42,15 @@ try {
  assert.equal(await inspector.locator('#orbit-card').isVisible(),true,'orbit in second view');
  const download=page.waitForEvent('download'); await inspector.locator('#export-png').click();
  assert.match((await download).suggestedFilename(),/\.png$/);
- await inspector.locator('#deep-open').click(); await frame1.contentFrame().locator('#deep-dialog[open]').waitFor(); await frame1.contentFrame().locator('#deep-close').click();
+ await inspector.locator('#deep-open').click();
+ const deep=frame1.contentFrame(); await deep.locator('#deep-dialog[open]').waitFor();
+ await deep.locator('#deep-scale').fill('1e-700'); await deep.locator('#deep-digits').fill('724'); await deep.locator('#deep-iter').fill('16');
+ await deep.locator('#deep-render').click();
+ assert.match(await deep.locator('#deep-status').innerText(), /724 decimal digits|Rendering/);
+ await deep.locator('#deep-cancel').click();
+ await deep.locator('#deep-name').fill('ultra precision'); await deep.locator('#deep-save').click();
+ assert.equal(await deep.locator('#deep-status').innerText(), 'Deep view saved locally.');
+ await deep.locator('#deep-close').click();
  await inspector.locator('#formula-input').fill('z^4+c'); await inspector.locator('#apply-formula').click();
  assert.equal(await inspector.locator('#preset-select').inputValue(),'custom');
  await cells.nth(1).getByRole('button',{name:'Split top and bottom'}).click(); await inspector.locator('#preset-select').waitFor();

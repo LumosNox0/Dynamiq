@@ -28,14 +28,6 @@
           </div>
         </div>
 
-        <div class="julia-pip" id="julia-pip" hidden>
-          <canvas id="julia-pip-canvas" width="128" height="128"></canvas>
-          <div class="julia-pip-bar">
-            <span id="julia-pip-coord">0.00 + 0.00i</span>
-            <button type="button" id="julia-pip-open" title="Jump into this Julia set">Open</button>
-          </div>
-        </div>
-
         <div class="hud-status" id="hud-status">
           <span class="hud-item">
             <span class="hud-label">c</span>
@@ -183,11 +175,6 @@
           <label class="switch-row" title="Invert vertical imaginary axis (default ON for upright Burning Ship)">
             <span>Flip Im Axis <kbd>F</kbd></span>
             <input id="flip-im-toggle" type="checkbox" />
-          </label>
-
-          <label class="switch-row a-only" title="Preview live Julia set at cursor position">
-            <span>Julia Preview PiP <kbd>J</kbd></span>
-            <input id="julia-pip-toggle" type="checkbox" />
           </label>
 
           <div class="field-group a-only">
@@ -365,7 +352,7 @@
           <label>Center real <input id="deep-re" class="mono-input" type="text" spellcheck="false" /></label>
           <label>Center imaginary <input id="deep-im" class="mono-input" type="text" spellcheck="false" /></label>
           <label>Scale (units/pixel) <input id="deep-scale" class="mono-input" type="text" spellcheck="false" /></label>
-          <label>Decimal digits (32–512) <input id="deep-digits" class="mono-input" type="number" min="32" max="512" step="1" value="64" /></label>
+          <label>Decimal digits (32–100000) <input id="deep-digits" class="mono-input" type="number" min="32" max="100000" step="1" value="64" /></label>
           <label>Iterations (16–2000) <input id="deep-iter" class="mono-input" type="number" min="16" max="2000" step="1" value="128" /></label>
           <div class="action-row"><button id="deep-render" class="btn-primary" type="button">Render</button><button id="deep-cancel" class="btn-secondary" type="button">Cancel</button></div>
           <div class="action-row"><button id="deep-zoom-in" class="btn-secondary" type="button">Zoom +</button><button id="deep-zoom-out" class="btn-secondary" type="button">Zoom −</button></div>
@@ -374,7 +361,7 @@
           <label>Saved deep views <select id="deep-saved" class="select-input"><option value="">Select saved view…</option></select></label>
           <button id="deep-delete" class="btn-secondary" type="button">Delete selected</button>
           <textarea id="deep-link" class="mono-input palette-import" rows="3" readonly aria-label="Deep zoom link" hidden></textarea>
-          <p class="hint">Mandelbrot only. Direct decimal iteration can be slow; 512 digits maximum. Starting coordinates from the selected view are already limited to double precision; enter exact values here when needed. Results are rounded numerical approximations. No perturbation acceleration yet. This view is separate from ordinary views and bookmarks.</p>
+          <p class="hint">Mandelbrot only. Direct decimal iteration can be extremely slow at high precision; the safety limit is 100000 digits. Starting coordinates from the selected view are already limited to double precision; enter exact values here when needed. Results are rounded numerical approximations. No perturbation acceleration yet. This view is separate from ordinary views and bookmarks.</p>
         </div>
       </div>
     </dialog>
@@ -572,7 +559,6 @@
               <tr><td><kbd>H</kbd></td><td>Show / hide right inspector panel</td></tr>
               <tr><td><kbd>A</kbd></td><td>Toggle XaoS autopilot boundary glide</td></tr>
               <tr><td><kbd>C</kbd></td><td>Toggle live palette cycling</td></tr>
-              <tr><td><kbd>J</kbd></td><td>Toggle live Julia preview PiP</td></tr>
               <tr><td><kbd>F</kbd></td><td>Flip vertical imaginary axis (−Im ↑ / +Im ↑)</td></tr>
               <tr><td><kbd>O</kbd></td><td>Toggle Orbit Inspector overlay</td></tr>
               <tr><td><kbd>R</kbd></td><td>Reset viewport to preset default</td></tr>
