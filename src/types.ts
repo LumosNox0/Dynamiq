@@ -9,7 +9,21 @@ export type PresetId =
 
 export type PaletteId = "cobalt" | "xaos" | "ember" | "glacier" | "viridis" | "custom";
 
-export type OutcolorMode = "smooth" | "bands" | "binary" | "trap-min" | "trap-max" | "trap-mean" | "distance" | "angle";
+export type OutcolorMode =
+  | "smooth"
+  | "bands"
+  | "binary"
+  | "trap-min"
+  | "trap-max"
+  | "trap-mean"
+  | "distance"
+  | "angle"
+  | "root-basin"
+  | "domain";
+
+export type InteriorMode = "flat" | "lyapunov" | "curvature" | "stripe";
+
+export type SupersampleLevel = 1 | 2 | 4;
 
 export type NavMode = "pan" | "zoom";
 
@@ -37,6 +51,12 @@ export interface RenderParams {
   maxIter: number;
   bailoutRadius: number;
   outcolorMode: OutcolorMode;
+  interiorMode?: InteriorMode;
+  reliefShading?: boolean;
+  supersample?: SupersampleLevel;
+  paramP?: number;
+  paramA?: number;
+  paramB?: number;
   flipIm: boolean;
   palette: PaletteId;
   view: ViewState;
@@ -135,7 +155,7 @@ export const PRESET_META: Record<PresetId, PresetMeta> = {
   phoenix: {
     id: "phoenix",
     label: "Phoenix",
-    formulaDisplay: "z² + c + 0.5·zₙ₋₁",
+    formulaDisplay: "z² + c + p·zₙ₋₁",
     defaultCenter: { re: -0.25, im: 0 },
     defaultSpan: 3.8,
     defaultFlipIm: false,
@@ -641,53 +661,53 @@ export const PRESET_BOOKMARKS: Record<Exclude<PresetId, "custom">, Bookmark[]> =
       maxIter: 256,
     },
     {
-      id: "nw_root1",
-      label: "Root 1",
+      id: "nw_c1",
+      label: "c = 1 Fixed",
       preset: "newton",
       centerRe: 1.0,
       centerIm: 0.0,
-      span: 0.4,
+      span: 0.45,
       palette: "cobalt",
       maxIter: 320,
     },
     {
-      id: "nw_root_w",
-      label: "Root ω",
+      id: "nw_cm1",
+      label: "c = −1 Antipodal",
       preset: "newton",
-      centerRe: -0.5,
-      centerIm: 0.866,
-      span: 0.4,
+      centerRe: -1.0,
+      centerIm: 0.0,
+      span: 0.55,
       palette: "ember",
       maxIter: 320,
     },
     {
-      id: "nw_root_w2",
-      label: "Root ω²",
+      id: "nw_upper",
+      label: "Upper Cusp",
       preset: "newton",
       centerRe: -0.5,
-      centerIm: -0.866,
-      span: 0.4,
+      centerIm: 0.866,
+      span: 0.55,
       palette: "viridis",
       maxIter: 320,
     },
     {
-      id: "nw_boundary",
-      label: "Basin Boundary",
+      id: "nw_lower",
+      label: "Lower Cusp",
       preset: "newton",
-      centerRe: 0.0,
-      centerIm: 0.0,
-      span: 0.8,
-      palette: "xaos",
-      maxIter: 360,
+      centerRe: -0.5,
+      centerIm: -0.866,
+      span: 0.55,
+      palette: "glacier",
+      maxIter: 320,
     },
     {
-      id: "nw_center",
-      label: "Center",
+      id: "nw_origin",
+      label: "Near Origin",
       preset: "newton",
       centerRe: 0.0,
       centerIm: 0.0,
-      span: 0.3,
-      palette: "glacier",
+      span: 0.5,
+      palette: "xaos",
       maxIter: 360,
     },
   ],
@@ -771,7 +791,7 @@ export const JULIA_PRESETS: JuliaPreset[] = [
   { id: "dendrite", label: "Dendrite", re: 0, im: 1 },
   { id: "galaxy", label: "Galaxy", re: -0.7269, im: 0.1889 },
   { id: "feather", label: "Feather", re: -0.4, im: 0.6 },
-  { id: "airplane", label: "Airplane", re: -0.743643887, im: 0.131825904 },
+  { id: "airplane", label: "Airplane", re: -1.754877666, im: 0 },
 ];
 
 export interface SavedView {
@@ -788,6 +808,12 @@ export interface SavedView {
   maxIter: number;
   bailoutRadius: number;
   outcolorMode: OutcolorMode;
+  interiorMode?: InteriorMode;
+  reliefShading?: boolean;
+  supersample?: SupersampleLevel;
+  paramP?: number;
+  paramA?: number;
+  paramB?: number;
   flipIm: boolean;
   palette: PaletteId;
   centerRe: number;

@@ -9,21 +9,30 @@ type Token =
   | { type: "rparen" }
   | { type: "comma" };
 
+export interface FormulaParams {
+  a: number;
+  b: number;
+  p: number;
+}
+
+export const DEFAULT_FORMULA_PARAMS: FormulaParams = { a: 1, b: 0, p: 0.5 };
+
 type ExprNode =
   | { kind: "const"; re: number; im: number }
-  | { kind: "var"; name: "z" | "c" }
+  | { kind: "var"; name: "z" | "c" | "a" | "b" | "p" }
   | { kind: "neg"; inner: ExprNode }
   | { kind: "bin"; op: "+" | "-" | "*" | "/" | "^"; left: ExprNode; right: ExprNode }
   | { kind: "call"; name: string; args: ExprNode[] };
 
 export interface CompiledFormula {
   source: string;
-  eval(zRe: number, zIm: number, cRe: number, cIm: number): [number, number];
+  eval(zRe: number, zIm: number, cRe: number, cIm: number, params?: FormulaParams): [number, number];
   evalWithDerivatives(
     zRe: number,
     zIm: number,
     cRe: number,
     cIm: number,
+    params?: FormulaParams,
   ): { value: [number, number]; dz: [number, number]; dc: [number, number] };
 }
 
@@ -119,12 +128,21 @@ function tokenize(input: string): Token[] {
   return tokens;
 }
 
+const MAX_PARSE_DEPTH = 64;
+
 class Parser {
   private readonly tokens: Token[];
   private pos = 0;
+  private depth = 0;
 
   constructor(tokens: Token[]) {
     this.tokens = tokens;
+  }
+
+  private enterDepth(): void {
+    if (++this.depth > MAX_PARSE_DEPTH) {
+      throw new Error("Formula is too deeply nested.");
+    }
   }
 
   parse(): ExprNode {
@@ -183,16 +201,21 @@ class Parser {
   }
 
   private parseUnary(): ExprNode {
-    const tok = this.peek();
-    if (tok?.type === "op" && tok.value === "+") {
-      this.consume();
-      return this.parseUnary();
+    this.enterDepth();
+    try {
+      const tok = this.peek();
+      if (tok?.type === "op" && tok.value === "+") {
+        this.consume();
+        return this.parseUnary();
+      }
+      if (tok?.type === "op" && tok.value === "-") {
+        this.consume();
+        return { kind: "neg", inner: this.parseUnary() };
+      }
+      return this.parsePower();
+    } finally {
+      this.depth--;
     }
-    if (tok?.type === "op" && tok.value === "-") {
-      this.consume();
-      return { kind: "neg", inner: this.parseUnary() };
-    }
-    return this.parsePower();
   }
 
   private parsePower(): ExprNode {
@@ -213,17 +236,22 @@ class Parser {
       return { kind: "const", re: tok.value, im: 0 };
     }
     if (tok.type === "lparen") {
-      const expr = this.parseAddSub();
-      const close = this.peek();
-      if (close?.type !== "rparen") {
-        throw new Error('Missing closing ")".');
+      this.enterDepth();
+      try {
+        const expr = this.parseAddSub();
+        const close = this.peek();
+        if (close?.type !== "rparen") {
+          throw new Error('Missing closing ")".');
+        }
+        this.consume();
+        return expr;
+      } finally {
+        this.depth--;
       }
-      this.consume();
-      return expr;
     }
     if (tok.type === "ident") {
       const name = tok.value;
-      if (name === "z" || name === "c") {
+      if (name === "z" || name === "c" || name === "a" || name === "b" || name === "p") {
         return { kind: "var", name };
       }
       if (name === "i") {
@@ -241,19 +269,24 @@ class Parser {
           throw new Error(`Expected "(" after function "${name}".`);
         }
         this.consume();
-        const arg = this.parseAddSub();
-        const args = [arg];
-        if (BINARY_FUNCTIONS.has(name)) {
-          if (this.peek()?.type !== "comma") throw new Error(`Expected comma in "${name}(...)".`);
+        this.enterDepth();
+        try {
+          const arg = this.parseAddSub();
+          const args = [arg];
+          if (BINARY_FUNCTIONS.has(name)) {
+            if (this.peek()?.type !== "comma") throw new Error(`Expected comma in "${name}(...)".`);
+            this.consume();
+            args.push(this.parseAddSub());
+          }
+          const close = this.peek();
+          if (close?.type !== "rparen") {
+            throw new Error(`Missing closing ")" in "${name}(...)".`);
+          }
           this.consume();
-          args.push(this.parseAddSub());
+          return { kind: "call", name, args };
+        } finally {
+          this.depth--;
         }
-        const close = this.peek();
-        if (close?.type !== "rparen") {
-          throw new Error(`Missing closing ")" in "${name}(...)".`);
-        }
-        this.consume();
-        return { kind: "call", name, args };
       }
       throw new Error(`Unknown identifier: "${name}"`);
     }
@@ -267,19 +300,24 @@ function evalNode(
   zIm: number,
   cRe: number,
   cIm: number,
+  params: FormulaParams = DEFAULT_FORMULA_PARAMS,
 ): [number, number] {
   switch (node.kind) {
     case "const":
       return [node.re, node.im];
     case "var":
-      return node.name === "z" ? [zRe, zIm] : [cRe, cIm];
+      if (node.name === "z") return [zRe, zIm];
+      if (node.name === "c") return [cRe, cIm];
+      if (node.name === "a") return [params.a, 0];
+      if (node.name === "b") return [params.b, 0];
+      return [params.p, 0];
     case "neg": {
-      const [ar, ai] = evalNode(node.inner, zRe, zIm, cRe, cIm);
+      const [ar, ai] = evalNode(node.inner, zRe, zIm, cRe, cIm, params);
       return [-ar, -ai];
     }
     case "bin": {
-      const [ar, ai] = evalNode(node.left, zRe, zIm, cRe, cIm);
-      const [br, bi] = evalNode(node.right, zRe, zIm, cRe, cIm);
+      const [ar, ai] = evalNode(node.left, zRe, zIm, cRe, cIm, params);
+      const [br, bi] = evalNode(node.right, zRe, zIm, cRe, cIm, params);
       switch (node.op) {
         case "+":
           return [ar + br, ai + bi];
@@ -324,8 +362,8 @@ function evalNode(
     }
     case "call": {
       if (node.name === "pow") {
-        const [ar, ai] = evalNode(node.args[0], zRe, zIm, cRe, cIm);
-        const [br, bi] = evalNode(node.args[1], zRe, zIm, cRe, cIm);
+        const [ar, ai] = evalNode(node.args[0], zRe, zIm, cRe, cIm, params);
+        const [br, bi] = evalNode(node.args[1], zRe, zIm, cRe, cIm, params);
         const magSq = ar * ar + ai * ai;
         if (magSq === 0) {
           return br > 0 && bi === 0 ? [0, 0] : [NaN, NaN];
@@ -337,7 +375,7 @@ function evalNode(
         const scale = Math.exp(expRe);
         return [scale * Math.cos(expIm), scale * Math.sin(expIm)];
       }
-      const [ar, ai] = evalNode(node.args[0], zRe, zIm, cRe, cIm);
+      const [ar, ai] = evalNode(node.args[0], zRe, zIm, cRe, cIm, params);
       switch (node.name) {
         case "sin":
           return [Math.sin(ar) * Math.cosh(ai), Math.cos(ar) * Math.sinh(ai)];
@@ -470,27 +508,63 @@ interface DerivResult {
   dc: C2;
 }
 
+function powDeriv(a: DerivResult, b: DerivResult): DerivResult {
+  const bConstReal = b.v[1] === 0 && b.dz[0] === 0 && b.dz[1] === 0 && b.dc[0] === 0 && b.dc[1] === 0;
+  if (bConstReal) {
+    const n = b.v[0];
+    if (n === 0) return { v: [1, 0], dz: [0, 0], dc: [0, 0] };
+    if (n === 1) return { v: a.v, dz: a.dz, dc: a.dc };
+    if (n === 2) {
+      const twoA: C2 = [2 * a.v[0], 2 * a.v[1]];
+      return { v: cmul(a.v, a.v), dz: cmul(twoA, a.dz), dc: cmul(twoA, a.dc) };
+    }
+    if (n === 3) {
+      const a2 = cmul(a.v, a.v);
+      const threeA2: C2 = [3 * a2[0], 3 * a2[1]];
+      return { v: cmul(a2, a.v), dz: cmul(threeA2, a.dz), dc: cmul(threeA2, a.dc) };
+    }
+    if (n === 4) {
+      const a2 = cmul(a.v, a.v);
+      const a3 = cmul(a2, a.v);
+      const fourA3: C2 = [4 * a3[0], 4 * a3[1]];
+      return { v: cmul(a2, a2), dz: cmul(fourA3, a.dz), dc: cmul(fourA3, a.dc) };
+    }
+    if (a.v[0] === 0 && a.v[1] === 0 && Number.isInteger(n) && n > 4) {
+      return { v: [0, 0], dz: [0, 0], dc: [0, 0] };
+    }
+  }
+  const v = cpow(a.v, b.v);
+  const lnA = clog(a.v);
+  const aInv = cdiv([1, 0], a.v);
+  const termZ = cadd(cmul(b.dz, lnA), cmul(b.v, cmul(a.dz, aInv)));
+  const termC = cadd(cmul(b.dc, lnA), cmul(b.v, cmul(a.dc, aInv)));
+  return { v, dz: cmul(v, termZ), dc: cmul(v, termC) };
+}
+
 function evalNodeDeriv(
   node: ExprNode,
   zRe: number,
   zIm: number,
   cRe: number,
   cIm: number,
+  params: FormulaParams = DEFAULT_FORMULA_PARAMS,
 ): DerivResult {
   switch (node.kind) {
     case "const":
       return { v: [node.re, node.im], dz: [0, 0], dc: [0, 0] };
     case "var":
-      return node.name === "z"
-        ? { v: [zRe, zIm], dz: [1, 0], dc: [0, 0] }
-        : { v: [cRe, cIm], dz: [0, 0], dc: [1, 0] };
+      if (node.name === "z") return { v: [zRe, zIm], dz: [1, 0], dc: [0, 0] };
+      if (node.name === "c") return { v: [cRe, cIm], dz: [0, 0], dc: [1, 0] };
+      if (node.name === "a") return { v: [params.a, 0], dz: [0, 0], dc: [0, 0] };
+      if (node.name === "b") return { v: [params.b, 0], dz: [0, 0], dc: [0, 0] };
+      return { v: [params.p, 0], dz: [0, 0], dc: [0, 0] };
     case "neg": {
-      const inner = evalNodeDeriv(node.inner, zRe, zIm, cRe, cIm);
+      const inner = evalNodeDeriv(node.inner, zRe, zIm, cRe, cIm, params);
       return { v: cneg(inner.v), dz: cneg(inner.dz), dc: cneg(inner.dc) };
     }
     case "bin": {
-      const a = evalNodeDeriv(node.left, zRe, zIm, cRe, cIm);
-      const b = evalNodeDeriv(node.right, zRe, zIm, cRe, cIm);
+      const a = evalNodeDeriv(node.left, zRe, zIm, cRe, cIm, params);
+      const b = evalNodeDeriv(node.right, zRe, zIm, cRe, cIm, params);
       switch (node.op) {
         case "+":
           return { v: cadd(a.v, b.v), dz: cadd(a.dz, b.dz), dc: cadd(a.dc, b.dc) };
@@ -511,35 +585,17 @@ function evalNodeDeriv(
           };
         }
         case "^": {
-          const v = cpow(a.v, b.v);
-          if (a.v[0] === 0 && a.v[1] === 0 && b.v[1] === 0 && Number.isInteger(b.v[0]) && b.v[0] >= 1 && b.dz[0] === 0 && b.dz[1] === 0 && b.dc[0] === 0 && b.dc[1] === 0) {
-            const factor: C2 = b.v[0] === 1 ? [1, 0] : [0, 0];
-            return { v, dz: cmul(factor, a.dz), dc: cmul(factor, a.dc) };
-          }
-          const lnA = clog(a.v);
-          const aInv = cdiv([1, 0], a.v);
-          const termZ = cadd(cmul(b.dz, lnA), cmul(b.v, cmul(a.dz, aInv)));
-          const termC = cadd(cmul(b.dc, lnA), cmul(b.v, cmul(a.dc, aInv)));
-          return { v, dz: cmul(v, termZ), dc: cmul(v, termC) };
+          return powDeriv(a, b);
         }
       }
     }
     case "call": {
       if (node.name === "pow") {
-        const a = evalNodeDeriv(node.args[0], zRe, zIm, cRe, cIm);
-        const b = evalNodeDeriv(node.args[1], zRe, zIm, cRe, cIm);
-        const v = cpow(a.v, b.v);
-        if (a.v[0] === 0 && a.v[1] === 0 && b.v[1] === 0 && Number.isInteger(b.v[0]) && b.v[0] >= 1 && b.dz[0] === 0 && b.dz[1] === 0 && b.dc[0] === 0 && b.dc[1] === 0) {
-          const factor: C2 = b.v[0] === 1 ? [1, 0] : [0, 0];
-          return { v, dz: cmul(factor, a.dz), dc: cmul(factor, a.dc) };
-        }
-        const lnA = clog(a.v);
-        const aInv = cdiv([1, 0], a.v);
-        const termZ = cadd(cmul(b.dz, lnA), cmul(b.v, cmul(a.dz, aInv)));
-        const termC = cadd(cmul(b.dc, lnA), cmul(b.v, cmul(a.dc, aInv)));
-        return { v, dz: cmul(v, termZ), dc: cmul(v, termC) };
+        const a = evalNodeDeriv(node.args[0], zRe, zIm, cRe, cIm, params);
+        const b = evalNodeDeriv(node.args[1], zRe, zIm, cRe, cIm, params);
+        return powDeriv(a, b);
       }
-      const a = evalNodeDeriv(node.args[0], zRe, zIm, cRe, cIm);
+      const a = evalNodeDeriv(node.args[0], zRe, zIm, cRe, cIm, params);
       switch (node.name) {
         case "sin":
           return { v: csin(a.v), dz: cmul(ccos(a.v), a.dz), dc: cmul(ccos(a.v), a.dc) };
@@ -608,16 +664,23 @@ export function compileFormula(source: string): CompiledFormula {
   const ast = new Parser(tokens).parse();
   return {
     source: trimmed,
-    eval(zRe: number, zIm: number, cRe: number, cIm: number): [number, number] {
-      return evalNode(ast, zRe, zIm, cRe, cIm);
+    eval(
+      zRe: number,
+      zIm: number,
+      cRe: number,
+      cIm: number,
+      params: FormulaParams = DEFAULT_FORMULA_PARAMS,
+    ): [number, number] {
+      return evalNode(ast, zRe, zIm, cRe, cIm, params);
     },
     evalWithDerivatives(
       zRe: number,
       zIm: number,
       cRe: number,
       cIm: number,
+      params: FormulaParams = DEFAULT_FORMULA_PARAMS,
     ): { value: [number, number]; dz: [number, number]; dc: [number, number] } {
-      const r = evalNodeDeriv(ast, zRe, zIm, cRe, cIm);
+      const r = evalNodeDeriv(ast, zRe, zIm, cRe, cIm, params);
       return { value: r.v, dz: r.dz, dc: r.dc };
     },
   };

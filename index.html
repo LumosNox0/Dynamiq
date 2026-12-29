@@ -38,7 +38,7 @@
             <span class="hud-label">zoom</span>
             <span class="hud-val" id="zoom-readout">1.00×</span>
           </span>
-          <span class="hud-item precision-warning" id="precision-warning-a" role="status" hidden title="Adjacent pixel coordinates may collapse at this zoom. Higher precision is not yet implemented.">f64 precision limit</span>
+          <span class="hud-item precision-warning" id="precision-warning-a" role="status" hidden title="Adjacent pixel coordinates may collapse at this zoom. Use Experimental Mandelbrot deep zoom for higher precision.">f64 precision limit</span>
           <span class="hud-sep"></span>
           <span class="hud-item">
             <span class="hud-badge" id="backend-badge">Web · f64</span>
@@ -83,7 +83,7 @@
         <div class="compare-controls">
           <strong>View B</strong>
           <span id="compare-selected-label" class="hint">Click to select B</span>
-          <span class="precision-warning" id="precision-warning-b" role="status" hidden title="Adjacent pixel coordinates may collapse at this zoom. Higher precision is not yet implemented.">f64 precision limit</span>
+          <span class="precision-warning" id="precision-warning-b" role="status" hidden title="Adjacent pixel coordinates may collapse at this zoom. Use Experimental Mandelbrot deep zoom for higher precision.">f64 precision limit</span>
           <label><input type="checkbox" id="compare-link" /> Link navigation</label>
           <button type="button" class="btn-secondary" id="compare-copy">Copy A settings</button>
         </div>
@@ -126,10 +126,10 @@
               <button type="button" class="btn-secondary" id="apply-formula">Apply</button>
             </div>
             <p class="hint">
-              Vars: <code>z</code>, <code>c</code>, <code>i</code>, <code>pi</code>, <code>e</code> ·
+              Vars: <code>z</code>, <code>c</code>, <code>a</code>, <code>b</code>, <code>p</code>, <code>i</code>, <code>pi</code>, <code>e</code> ·
               Fn: <code>sin</code>, <code>cos</code>, <code>exp</code>, <code>ln</code>, <code>conj</code>, <code>abs</code>, <code>re</code>, <code>im</code>
             </p>
-            <p class="hint">Presets are detected from their displayed formulas (ignoring spaces and case). Julia uses fixed <code>c0</code>; Phoenix uses the previous iterate <code>z_prev</code>. These symbols are available only in those presets.</p>
+            <p class="hint">Presets are detected from their displayed formulas (ignoring spaces and case). Julia uses fixed <code>c0</code>; Phoenix uses <code>z_prev</code> and damping <code>p</code>.</p>
             <div id="custom-seed-controls" hidden>
             <label class="select-label" for="seed-select">Initial z<sub>0</sub> Seed</label>
             <select id="seed-select" class="select-input"><option value="auto">Auto (0, or c on pole)</option><option value="zero">0</option><option value="c">c (pixel coordinate)</option><option value="custom">Custom point</option></select>
@@ -163,6 +163,31 @@
                 <span>Im(c)</span>
                 <input id="julia-im" type="number" step="0.005" value="0.186" class="mono-input" />
               </label>
+            </div>
+          </div>
+
+          <div class="field-group" id="formula-params-group" hidden>
+            <div class="sub-label">Formula Parameters</div>
+            <div class="param-slider-block" id="param-p-row">
+              <div class="field-label-row">
+                <label for="param-p-range">Damping <code>p</code></label>
+                <input id="param-p-num" type="number" min="-4" max="4" step="0.01" value="0.5" class="num-pill" />
+              </div>
+              <input id="param-p-range" type="range" min="-2" max="2" step="0.01" value="0.5" />
+            </div>
+            <div class="param-slider-block" id="param-a-row">
+              <div class="field-label-row">
+                <label for="param-a-range">Constant <code>a</code></label>
+                <input id="param-a-num" type="number" min="-10" max="10" step="0.01" value="1" class="num-pill" />
+              </div>
+              <input id="param-a-range" type="range" min="-4" max="4" step="0.01" value="1" />
+            </div>
+            <div class="param-slider-block" id="param-b-row">
+              <div class="field-label-row">
+                <label for="param-b-range">Constant <code>b</code></label>
+                <input id="param-b-num" type="number" min="-10" max="10" step="0.01" value="0" class="num-pill" />
+              </div>
+              <input id="param-b-range" type="range" min="-4" max="4" step="0.01" value="0" />
             </div>
           </div>
         </section>
@@ -230,9 +255,28 @@
             <option value="binary">Binary (sign)</option>
             <option value="distance">Distance Estimation</option>
             <option value="angle">Escape Angle</option>
+            <option value="root-basin">Newton Root Basins</option>
+            <option value="domain">Domain Coloring f(z)</option>
             <option value="trap-min">Orbit Trap · Min</option>
             <option value="trap-max">Orbit Trap · Max</option>
             <option value="trap-mean">Orbit Trap · Mean</option>
+          </select>
+          <label class="select-label" for="interior-select">Interior Coloring</label>
+          <select id="interior-select" class="select-input" aria-label="Interior coloring mode">
+            <option value="flat" selected>Flat</option>
+            <option value="lyapunov">Lyapunov</option>
+            <option value="curvature">Average Curvature</option>
+            <option value="stripe">Stripe Average</option>
+          </select>
+          <label class="switch-row" title="Add directional lighting and glossy elevation from potential/distance gradient">
+            <span>3D Relief Shading</span>
+            <input id="relief-toggle" type="checkbox" />
+          </label>
+          <label class="select-label" for="supersample-select">Supersampling (AA)</label>
+          <select id="supersample-select" class="select-input" aria-label="Supersampling level">
+            <option value="1" selected>1× (Fast)</option>
+            <option value="2">2×2 AA</option>
+            <option value="4">4×4 AA</option>
           </select>
           <label class="select-label b-only" for="b-color-phase">View B color phase</label>
           <input class="b-only" id="b-color-phase" type="range" min="0" max="1" step="0.01" value="0" />
@@ -345,23 +389,29 @@
     </div>
 
     <dialog id="deep-dialog" class="deep-dialog" aria-labelledby="deep-title">
-      <div class="help-header"><div><h2 id="deep-title">Mandelbrot · high precision</h2><p class="help-subtitle">Experimental direct decimal renderer</p></div><button type="button" id="deep-close" class="help-close" aria-label="Close deep zoom">×</button></div>
+      <div class="help-header"><div><h2 id="deep-title">Deep Zoom · high precision</h2><p class="help-subtitle">Extended-exponent perturbation &amp; exact decimal engine</p></div><button type="button" id="deep-close" class="help-close" aria-label="Close deep zoom">×</button></div>
       <div class="deep-layout">
-        <div><canvas id="deep-canvas" width="240" height="160" aria-label="High precision Mandelbrot viewport"></canvas><p class="hint">Wheel or double-click to zoom; drag to pan. Rendering runs in a worker. Escape closes.</p><p id="deep-status" class="hint" role="status">Ready.</p></div>
+        <div><canvas id="deep-canvas" width="240" height="160" aria-label="High precision fractal viewport"></canvas><p class="hint">Wheel or double-click to zoom; drag to pan. Rendering runs in a worker. Escape closes.</p><p id="deep-status" class="hint" role="status">Ready.</p></div>
         <div class="deep-fields">
+          <label>Fractal <select id="deep-preset" class="select-input"><option value="mandelbrot" selected>Mandelbrot</option><option value="julia">Julia</option><option value="multibrot3">Multibrot z³</option><option value="burning_ship">Burning Ship</option></select></label>
+          <div class="dual-inputs" id="deep-julia-group" hidden>
+            <label>Julia Re(c) <input id="deep-julia-re" class="mono-input" type="text" value="-0.75" spellcheck="false" /></label>
+            <label>Julia Im(c) <input id="deep-julia-im" class="mono-input" type="text" value="0.11" spellcheck="false" /></label>
+          </div>
           <label>Center real <input id="deep-re" class="mono-input" type="text" spellcheck="false" /></label>
           <label>Center imaginary <input id="deep-im" class="mono-input" type="text" spellcheck="false" /></label>
           <label>Scale (units/pixel) <input id="deep-scale" class="mono-input" type="text" spellcheck="false" /></label>
           <label>Decimal digits (32–100000) <input id="deep-digits" class="mono-input" type="number" min="32" max="100000" step="1" value="64" /></label>
           <label>Iterations (16–2000) <input id="deep-iter" class="mono-input" type="number" min="16" max="2000" step="1" value="128" /></label>
+          <label>Resolution <select id="deep-resolution" class="select-input"><option value="240x160" selected>240 × 160</option><option value="360x240">360 × 240</option><option value="480x320">480 × 320</option><option value="720x480">720 × 480</option><option value="960x640">960 × 640</option></select></label>
           <div class="action-row"><button id="deep-render" class="btn-primary" type="button">Render</button><button id="deep-cancel" class="btn-secondary" type="button">Cancel</button></div>
-          <div class="action-row"><button id="deep-zoom-in" class="btn-secondary" type="button">Zoom +</button><button id="deep-zoom-out" class="btn-secondary" type="button">Zoom −</button></div>
+          <div class="action-row"><button id="deep-zoom-in" class="btn-secondary" type="button">Zoom +</button><button id="deep-zoom-out" class="btn-secondary" type="button">Zoom −</button><button id="deep-export-png" class="btn-secondary" type="button">Export PNG</button></div>
           <label>Save view name <input id="deep-name" class="mono-input" type="text" maxlength="48" /></label>
           <div class="action-row"><button id="deep-save" class="btn-secondary" type="button">Save locally</button><button id="deep-share" class="btn-secondary" type="button">Copy link</button></div>
           <label>Saved deep views <select id="deep-saved" class="select-input"><option value="">Select saved view…</option></select></label>
           <button id="deep-delete" class="btn-secondary" type="button">Delete selected</button>
           <textarea id="deep-link" class="mono-input palette-import" rows="3" readonly aria-label="Deep zoom link" hidden></textarea>
-          <p class="hint">Mandelbrot only. Direct decimal iteration can be extremely slow at high precision; the safety limit is 100000 digits. Starting coordinates from the selected view are already limited to double precision; enter exact values here when needed. Results are rounded numerical approximations. No perturbation acceleration yet. This view is separate from ordinary views and bookmarks.</p>
+          <p class="hint">Supports Mandelbrot, Julia, Multibrot z³, and Burning Ship using extended-exponent perturbation with Zhuoran rebasing and exact decimal fallback (up to 100000 digits). Uses your active palette, outcoloring mode, and relief shading.</p>
         </div>
       </div>
     </dialog>
@@ -393,6 +443,7 @@
             <tbody>
               <tr><td><code>z</code></td><td>Current iterate z<sub>n</sub> (starts at <code>z<sub>0</sub></code>; Auto uses <code>0</code>, or <code>c</code> when <code>z = 0</code> hits a pole/singularity)</td></tr>
               <tr><td><code>c</code></td><td>Complex coordinate of each pixel in the plane</td></tr>
+              <tr><td><code>a</code>, <code>b</code>, <code>p</code></td><td>Editable real parameters exposed as sliders (defaults: <code>a=1</code>, <code>b=0</code>, <code>p=0.5</code>)</td></tr>
               <tr><td><code>i</code></td><td>Imaginary unit (<code>0 + 1i</code>)</td></tr>
               <tr><td><code>pi</code></td><td>Circle constant π (<code>3.14159265…</code>)</td></tr>
               <tr><td><code>e</code></td><td>Euler’s number <em>e</em> (<code>2.71828182…</code>)</td></tr>

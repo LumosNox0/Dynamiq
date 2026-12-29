@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { CompiledFormula } from "./formula";
+import { DEFAULT_FORMULA_PARAMS, type CompiledFormula, type FormulaParams } from "./formula";
 import { computeOrbitWeb } from "./fractal";
 import type { AppInfo, ComplexPoint, OrbitResult, PresetId } from "./types";
 
@@ -35,8 +35,10 @@ export async function computeOrbit(
   maxIter: number,
   bailoutRadius: number,
   compiledFormula: CompiledFormula | null,
+  formulaParams: FormulaParams = DEFAULT_FORMULA_PARAMS,
 ): Promise<OrbitResult> {
-  if (isTauriRuntime() && preset !== "custom") {
+  const customPhoenixP = preset === "phoenix" && formulaParams.p !== 0.5;
+  if (isTauriRuntime() && preset !== "custom" && !customPhoenixP) {
     try {
       const response = await invoke<RustOrbitResponse>("compute_orbit", {
         request: {
@@ -60,7 +62,7 @@ export async function computeOrbit(
     }
   }
 
-  return computeOrbitWeb(preset, z0, c, maxIter, bailoutRadius, compiledFormula);
+  return computeOrbitWeb(preset, z0, c, maxIter, bailoutRadius, compiledFormula, formulaParams);
 }
 
 interface NativeField {
@@ -77,8 +79,16 @@ export async function renderNativeField(
   height: number,
   params: import("./types").RenderParams,
 ): Promise<import("./fractal").EscapeField | null> {
-  if (nativeRenderBusy || !isTauriRuntime() || !["mandelbrot", "julia", "burning_ship", "tricorn", "multibrot3"].includes(params.preset)
-      || !["smooth", "bands", "binary"].includes(params.outcolorMode) || width * height > 1_500_000) return null;
+  if (
+    nativeRenderBusy ||
+    !isTauriRuntime() ||
+    !["mandelbrot", "julia", "burning_ship", "tricorn", "multibrot3"].includes(params.preset) ||
+    !["smooth", "bands", "binary"].includes(params.outcolorMode) ||
+    (params.interiorMode && params.interiorMode !== "flat") ||
+    params.reliefShading ||
+    (params.supersample ?? 1) > 1 ||
+    width * height > 1_500_000
+  ) return null;
   nativeRenderBusy = true;
   try {
     const result = await invoke<NativeField>("render_escape_field", {

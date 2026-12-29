@@ -2,8 +2,16 @@ import { detectPresetFormula, formulaForPreset } from "./preset-formulas";
 import { analyzeOrbit, orbitToCsv } from "./analysis";
 import { setupDeepZoom } from "./deep-ui";
 import { precisionLimited, scaleBy } from "./zoom";
-import { clipSegment } from "./geometry";
-import { renderGpuField } from "./gpu";
+import { renderGpuField, renderGpuToCanvas, invalidateGpuPaletteCache } from "./gpu";
+import { renderOrbitOverlay } from "./orbit-overlay";
+import { renderFieldOffthread, renderSupersampledOffthread } from "./render-client";
+import {
+  createSavedViewSnapshot,
+  decodeHashIntoState,
+  encodeRenderStateToHash,
+  loadSavedViewsFromStorage,
+  persistSavedViewsToStorage,
+} from "./state-codec";
 import { computeOrbit, fetchAppInfo, isTauriRuntime, renderNativeField } from "./bridge";
 import { compileFormula, type CompiledFormula } from "./formula";
 import {
@@ -11,7 +19,9 @@ import {
   colorizeEscapeField,
   discoverCustomLandmarks,
   findAutopilotTarget,
+  getFormulaParams,
   renderEscapeField,
+  renderSupersampledImageData,
   resolveCustomSeed,
   type EscapeField,
 } from "./fractal";
@@ -24,6 +34,7 @@ import {
   type Bookmark,
   type ComplexPoint,
   type CustomSeedMode,
+  type InteriorMode,
   type NavMode,
   type OrbitResult,
   type OutcolorMode,
@@ -31,6 +42,7 @@ import {
   type PresetId,
   type RenderParams,
   type SavedView,
+  type SupersampleLevel,
   type ViewState,
 } from "./types";
 
@@ -87,6 +99,9 @@ const bookmarkGrid = el<HTMLDivElement>("bookmark-grid");
 
 const presetSelect = el<HTMLSelectElement>("preset-select");
 const outcolorSelect = el<HTMLSelectElement>("outcolor-select");
+const interiorSelect = el<HTMLSelectElement>("interior-select");
+const reliefToggle = el<HTMLInputElement>("relief-toggle");
+const supersampleSelect = el<HTMLSelectElement>("supersample-select");
 const renderBackend = el<HTMLSelectElement>("render-backend");
 const benchmarkRender = el<HTMLButtonElement>("benchmark-render");
 const benchmarkResult = el<HTMLParagraphElement>("benchmark-result");
@@ -104,6 +119,17 @@ const juliaGroup = el<HTMLDivElement>("julia-group");
 const juliaPresetSelect = el<HTMLSelectElement>("julia-preset-select");
 const juliaReInput = el<HTMLInputElement>("julia-re");
 const juliaImInput = el<HTMLInputElement>("julia-im");
+
+const formulaParamsGroup = el<HTMLDivElement>("formula-params-group");
+const paramPRow = el<HTMLDivElement>("param-p-row");
+const paramARow = el<HTMLDivElement>("param-a-row");
+const paramBRow = el<HTMLDivElement>("param-b-row");
+const paramPRange = el<HTMLInputElement>("param-p-range");
+const paramPNum = el<HTMLInputElement>("param-p-num");
+const paramARange = el<HTMLInputElement>("param-a-range");
+const paramANum = el<HTMLInputElement>("param-a-num");
+const paramBRange = el<HTMLInputElement>("param-b-range");
+const paramBNum = el<HTMLInputElement>("param-b-num");
 
 const maxIterRange = el<HTMLInputElement>("max-iter-range");
 const maxIterNum = el<HTMLInputElement>("max-iter-num");
@@ -181,6 +207,12 @@ const state: RenderParams = {
   maxIter: 256,
   bailoutRadius: 4,
   outcolorMode: "smooth",
+  interiorMode: "flat",
+  reliefShading: false,
+  supersample: 1,
+  paramA: 1,
+  paramB: 0,
+  paramP: 0.5,
   flipIm: false,
   palette: "cobalt",
   view: {
@@ -189,6 +221,22 @@ const state: RenderParams = {
     scale: baseScale,
   },
 };
+
+function syncFormulaParamsUi(p: RenderParams): void {
+  const showP = p.preset === "phoenix" || p.preset === "custom";
+  const showAB = p.preset === "custom";
+  formulaParamsGroup.hidden = !showP && !showAB;
+  paramPRow.hidden = !showP;
+  paramARow.hidden = !showAB;
+  paramBRow.hidden = !showAB;
+  const fp = getFormulaParams(p);
+  paramPNum.value = String(fp.p);
+  paramPRange.value = String(Math.max(-2, Math.min(2, fp.p)));
+  paramANum.value = String(fp.a);
+  paramARange.value = String(Math.max(-4, Math.min(4, fp.a)));
+  paramBNum.value = String(fp.b);
+  paramBRange.value = String(Math.max(-4, Math.min(4, fp.b)));
+}
 
 let compareState: RenderParams | null = null;
 let compareFormula: CompiledFormula | null = null;
@@ -212,7 +260,18 @@ function renderComparison(interactive = false): void {
   const params = { ...compareState, view: { ...compareState.view, scale: compareState.view.scale / factor } };
   const field = renderEscapeField(w, h, params, compareFormula, true);
   compareOffscreen.width = w; compareOffscreen.height = h;
-  compareOffscreenCtx.putImageData(colorizeEscapeField(field, compareState.palette, compareState.outcolorMode, compareColorPhase), 0, 0);
+  compareOffscreenCtx.putImageData(
+    colorizeEscapeField(
+      field,
+      compareState.palette,
+      compareState.outcolorMode,
+      compareColorPhase,
+      compareState.interiorMode ?? "flat",
+      Boolean(compareState.reliefShading),
+    ),
+    0,
+    0,
+  );
   if (compareCanvas.width !== fullWidth || compareCanvas.height !== fullHeight) { compareCanvas.width = fullWidth; compareCanvas.height = fullHeight; }
   compareCanvas.getContext("2d")!.drawImage(compareOffscreen, 0, 0, fullWidth, fullHeight);
   if (activeView === "B") syncHud();
@@ -253,6 +312,10 @@ function syncSelectedInspector(): void {
   maxIterNum.value = String(p.maxIter); maxIterRange.value = String(Math.min(1024, p.maxIter));
   bailoutNum.value = String(p.bailoutRadius); bailoutRange.value = String(Math.min(50, p.bailoutRadius));
   outcolorSelect.value = p.outcolorMode; paletteSelect.value = p.palette;
+  interiorSelect.value = p.interiorMode ?? "flat";
+  reliefToggle.checked = Boolean(p.reliefShading);
+  supersampleSelect.value = String(p.supersample ?? 1);
+  syncFormulaParamsUi(p);
   palettePreview.style.background = paletteToCssGradient(getPalette(p.palette));
   paletteEditor.hidden = p.palette !== "custom"; if (p.palette === "custom" && activeView === "A") renderPaletteEditor();
   flipImToggle.checked = p.flipIm; bColorPhase.value = String(compareColorPhase);
@@ -296,7 +359,7 @@ function applyBFormula(): void {
 }
 function wireSelectedInspector(): void {
   let formulaTimer: number | null = null;
-  const handled = new Set(["preset-select", "outcolor-select", "palette-select", "apply-formula", "formula-input", "seed-select", "custom-z0-re", "custom-z0-im", "julia-preset-select", "julia-re", "julia-im", "max-iter-range", "max-iter-num", "bailout-range", "bailout-num", "flip-im-toggle", "zoom-in", "zoom-out", "reset-view", "export-png"]);
+  const handled = new Set(["preset-select", "outcolor-select", "interior-select", "relief-toggle", "supersample-select", "palette-select", "apply-formula", "formula-input", "seed-select", "custom-z0-re", "custom-z0-im", "julia-preset-select", "julia-re", "julia-im", "param-p-range", "param-p-num", "param-a-range", "param-a-num", "param-b-range", "param-b-num", "max-iter-range", "max-iter-num", "bailout-range", "bailout-num", "flip-im-toggle", "zoom-in", "zoom-out", "reset-view", "export-png"]);
   for (const type of ["input", "change", "click", "keydown"] as const) inspector.addEventListener(type, (event: Event) => {
     if (activeView !== "B" || !compareState) return;
     const target = event.target as HTMLInputElement;
@@ -311,9 +374,9 @@ function wireSelectedInspector(): void {
         const width = Math.min(3840, Math.max(1280, compareViewport.clientWidth * 2));
         const height = Math.max(1, Math.floor(width * compareViewport.clientHeight / Math.max(compareViewport.clientWidth, 1)));
         const params = { ...p, view: { ...p.view, scale: p.view.scale * compareViewport.clientWidth / width } };
-        const field = renderEscapeField(width, height, params, compareFormula, true);
+        const img = renderSupersampledImageData(width, height, params, compareFormula, compareColorPhase, true);
         const canvas = document.createElement("canvas"); canvas.width = width; canvas.height = height;
-        canvas.getContext("2d")!.putImageData(colorizeEscapeField(field, p.palette, p.outcolorMode, compareColorPhase), 0, 0);
+        canvas.getContext("2d")!.putImageData(img, 0, 0);
         const link = document.createElement("a"); link.download = `dynamiq-view-b-${p.preset}.png`; link.href = canvas.toDataURL("image/png"); link.click();
       } else {
         if (target.id === "reset-view") {
@@ -334,6 +397,9 @@ function wireSelectedInspector(): void {
       syncSelectedInspector(); redrawSelectedB(false); return;
     }
     if (target.id === "outcolor-select" && type === "change") p.outcolorMode = outcolorSelect.value as OutcolorMode;
+    else if (target.id === "interior-select" && type === "change") p.interiorMode = interiorSelect.value as InteriorMode;
+    else if (target.id === "relief-toggle" && type === "change") p.reliefShading = reliefToggle.checked;
+    else if (target.id === "supersample-select" && type === "change") p.supersample = Number(supersampleSelect.value) as SupersampleLevel;
     else if (target.id === "palette-select" && type === "change") { p.palette = paletteSelect.value as PaletteId; palettePreview.style.background = paletteToCssGradient(getPalette(p.palette)); }
     else if (target.id === "seed-select" && type === "change") { p.customSeedMode = seedSelect.value as CustomSeedMode; customZ0Group.hidden = p.customSeedMode !== "custom"; }
     else if ((target.id === "custom-z0-re" || target.id === "custom-z0-im") && (type === "input" || type === "change")) {
@@ -346,6 +412,12 @@ function wireSelectedInspector(): void {
       if (!juliaReInput.value.trim() || !juliaImInput.value.trim()) return;
       const re = Number(juliaReInput.value), im = Number(juliaImInput.value); if (!Number.isFinite(re) || !Number.isFinite(im)) return; p.juliaRe = re; p.juliaIm = im;
       juliaPresetSelect.value = JULIA_PRESETS.find(j => j.re === re && j.im === im)?.id ?? "";
+    } else if ((target.id === "param-p-range" && type === "input") || (target.id === "param-p-num" && type === "change")) {
+      const n = Number(target.value); if (!Number.isFinite(n)) return; p.paramP = Math.max(-4, Math.min(4, n)); syncFormulaParamsUi(p);
+    } else if ((target.id === "param-a-range" && type === "input") || (target.id === "param-a-num" && type === "change")) {
+      const n = Number(target.value); if (!Number.isFinite(n)) return; p.paramA = Math.max(-10, Math.min(10, n)); syncFormulaParamsUi(p);
+    } else if ((target.id === "param-b-range" && type === "input") || (target.id === "param-b-num" && type === "change")) {
+      const n = Number(target.value); if (!Number.isFinite(n)) return; p.paramB = Math.max(-10, Math.min(10, n)); syncFormulaParamsUi(p);
     } else if ((target.id === "max-iter-range" && type === "input") || (target.id === "max-iter-num" && type === "change")) {
       const n = Number(target.value); if (!Number.isFinite(n)) return; p.maxIter = Math.max(16, Math.min(2000, Math.round(n))); maxIterNum.value = String(p.maxIter); maxIterRange.value = String(Math.min(1024, p.maxIter));
     } else if ((target.id === "bailout-range" && type === "input") || (target.id === "bailout-num" && type === "change")) {
@@ -396,54 +468,19 @@ let lastAnimTime = 0;
 const offscreen = document.createElement("canvas");
 const offscreenCtx = offscreen.getContext("2d")!;
 
-const SAVED_VIEWS_KEY = "dynamiq.savedViews.v1";
 let savedViews: SavedView[] = [];
 let hashSyncTimer: number | null = null;
 
 function loadSavedViews(): void {
-  try {
-    const raw = localStorage.getItem(SAVED_VIEWS_KEY);
-    if (!raw) {
-      savedViews = [];
-      return;
-    }
-    const parsed = JSON.parse(raw) as unknown;
-    savedViews = Array.isArray(parsed) ? parsed.filter((v): v is SavedView => !!v && typeof v === "object" && typeof v.id === "string" && typeof v.name === "string" && Object.prototype.hasOwnProperty.call(PRESET_META, v.preset) && typeof v.centerRe === "number" && Number.isFinite(v.centerRe) && typeof v.centerIm === "number" && Number.isFinite(v.centerIm) && typeof v.span === "number" && Number.isFinite(v.span) && v.span > 0 && getAllPalettes().some(p => p.id === v.palette) && ["smooth", "bands", "binary", "distance", "angle", "trap-min", "trap-max", "trap-mean"].includes(v.outcolorMode) && typeof v.formula === "string" && ["auto", "zero", "c", "custom"].includes(v.customSeedMode) && [v.customZ0Re, v.customZ0Im, v.juliaRe, v.juliaIm, v.maxIter, v.bailoutRadius].every(Number.isFinite) && v.maxIter >= 1 && v.maxIter <= 2000 && v.bailoutRadius >= 2 && v.bailoutRadius <= 100 && typeof v.flipIm === "boolean").slice(0, 100) : [];
-  } catch {
-    savedViews = [];
-  }
+  savedViews = loadSavedViewsFromStorage();
 }
 
 function persistSavedViews(): void {
-  try {
-    localStorage.setItem(SAVED_VIEWS_KEY, JSON.stringify(savedViews));
-  } catch {
-    // Ignore storage failures
-  }
+  persistSavedViewsToStorage(savedViews);
 }
 
 function encodeStateToHash(): string {
-  const params = new URLSearchParams();
-  params.set("p", state.preset);
-  if (state.preset === "custom") params.set("f", state.formula);
-  if (state.preset === "julia") {
-    params.set("jr", String(state.juliaRe));
-    params.set("ji", String(state.juliaIm));
-  }
-  params.set("cr", String(state.view.centerRe));
-  params.set("ci", String(state.view.centerIm));
-  params.set("s", String(state.view.scale * viewportWidth));
-  if (state.palette === "custom") params.set("palette", JSON.stringify(getCustomPalette()));
-  params.set("pal", state.palette);
-  params.set("oc", state.outcolorMode);
-  params.set("phase", String(colorPhase));
-  params.set("mi", String(state.maxIter));
-  params.set("bo", String(state.bailoutRadius));
-  params.set("fl", state.flipIm ? "1" : "0");
-  params.set("seed", state.customSeedMode);
-  params.set("z0r", String(state.customZ0Re));
-  params.set("z0i", String(state.customZ0Im));
-  return `#${params.toString()}`;
+  return encodeRenderStateToHash(state, viewportWidth, colorPhase);
 }
 
 function syncHash(): void {
@@ -459,99 +496,29 @@ function syncHash(): void {
 }
 
 function applyHashToState(): boolean {
-  const hash = window.location.hash;
-  if (!hash || hash.length < 2) return false;
-  try {
-    const params = new URLSearchParams(hash.slice(1));
-    const preset = params.get("p") as PresetId | null;
-    const validPresets: PresetId[] = [
-      "mandelbrot", "julia", "burning_ship", "tricorn", "multibrot3",
-      "celtic", "magnet", "phoenix", "newton", "custom",
-    ];
-    if (preset && validPresets.includes(preset)) {
-      state.preset = preset;
+  const decoded = decodeHashIntoState(window.location.hash, state, viewportWidth);
+  if (!decoded.applied) return false;
+  if (decoded.formula) {
+    try {
+      compiledFormula = compileFormula(decoded.formula);
+      state.formula = compiledFormula.source;
+      formulaInput.value = compiledFormula.source;
+    } catch {
+      // Keep default formula on invalid hash formula
     }
-    const formula = params.get("f");
-    if (formula) {
-      try {
-        compiledFormula = compileFormula(formula);
-        state.formula = compiledFormula.source;
-        formulaInput.value = compiledFormula.source;
-      } catch {
-        // Keep default formula on invalid hash formula
-      }
-    }
-    const num = (key: string): number | null => {
-      const raw = params.get(key);
-      if (raw === null) return null;
-      const v = Number(raw);
-      return Number.isFinite(v) ? v : null;
-    };
-    const jr = num("jr");
-    const ji = num("ji");
-    if (jr !== null) state.juliaRe = jr;
-    if (ji !== null) state.juliaIm = ji;
-    const cr = num("cr");
-    const ci = num("ci");
-    const s = num("s");
-    if (cr !== null) state.view.centerRe = cr;
-    if (ci !== null) state.view.centerIm = ci;
-    if (s !== null && s > 0) state.view.scale = s / Math.max(viewportWidth, 1);
-    const pal = params.get("pal") as PaletteId | null;
-    const validPalettes: PaletteId[] = ["cobalt", "xaos", "ember", "glacier", "viridis", "custom"];
-    if (pal && validPalettes.includes(pal)) state.palette = pal;
-    const paletteJson = params.get("palette");
-    if (pal === "custom" && paletteJson) { try { setCustomPalette(validatePaletteJson(JSON.parse(paletteJson))); clearPaletteCache(); } catch { /* ignore invalid palette */ } }
-    const ocRaw = params.get("oc");
-    const oc = ocRaw === "trap" ? "trap-min" : (ocRaw as OutcolorMode | null);
-    const validOc: OutcolorMode[] = [
-      "smooth", "bands", "binary", "distance", "angle", "trap-min", "trap-max", "trap-mean",
-    ];
-    if (oc && validOc.includes(oc)) state.outcolorMode = oc;
-    const phase = num("phase");
-    if (phase !== null) colorPhase = ((phase % 1) + 1) % 1;
-    const mi = num("mi");
-    if (mi !== null) state.maxIter = Math.max(16, Math.min(2000, Math.round(mi)));
-    const bo = num("bo");
-    if (bo !== null) state.bailoutRadius = Math.max(2, Math.min(100, bo));
-    const fl = params.get("fl");
-    if (fl !== null) state.flipIm = fl === "1";
-    const seed = params.get("seed") as CustomSeedMode | null;
-    const validSeed: CustomSeedMode[] = ["auto", "zero", "c", "custom"];
-    if (seed && validSeed.includes(seed)) state.customSeedMode = seed;
-    const z0r = num("z0r");
-    const z0i = num("z0i");
-    if (z0r !== null) state.customZ0Re = z0r;
-    if (z0i !== null) state.customZ0Im = z0i;
-    return true;
-  } catch {
-    return false;
   }
+  if (decoded.customPaletteUpdated) {
+    clearPaletteCache();
+    invalidateGpuPaletteCache();
+  }
+  if (decoded.colorPhase !== undefined) {
+    colorPhase = decoded.colorPhase;
+  }
+  return true;
 }
 
 function snapshotCurrentView(name: string): SavedView {
-  return {
-    id: `sv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
-    name,
-    createdAt: Date.now(),
-    preset: state.preset,
-    formula: state.formula,
-    customSeedMode: state.customSeedMode,
-    customZ0Re: state.customZ0Re,
-    customZ0Im: state.customZ0Im,
-    juliaRe: state.juliaRe,
-    juliaIm: state.juliaIm,
-    maxIter: state.maxIter,
-    bailoutRadius: state.bailoutRadius,
-    outcolorMode: state.outcolorMode,
-    flipIm: state.flipIm,
-    palette: state.palette,
-    centerRe: state.view.centerRe,
-    centerIm: state.view.centerIm,
-    span: state.view.scale * viewportWidth,
-    customPalette: state.palette === "custom" ? getCustomPalette() : undefined,
-    colorPhase,
-  };
+  return createSavedViewSnapshot(name, state, viewportWidth, colorPhase);
 }
 
 function applySavedView(sv: SavedView): void {
@@ -590,6 +557,16 @@ function applySavedView(sv: SavedView): void {
   colorPhase = Number.isFinite(sv.colorPhase) ? sv.colorPhase! : 0;
   state.outcolorMode = sv.outcolorMode;
   outcolorSelect.value = sv.outcolorMode;
+  state.interiorMode = sv.interiorMode ?? "flat";
+  interiorSelect.value = state.interiorMode;
+  state.reliefShading = Boolean(sv.reliefShading);
+  reliefToggle.checked = state.reliefShading;
+  state.supersample = sv.supersample ?? 1;
+  supersampleSelect.value = String(state.supersample);
+  state.paramA = sv.paramA ?? 1;
+  state.paramB = sv.paramB ?? 0;
+  state.paramP = sv.paramP ?? 0.5;
+  syncFormulaParamsUi(state);
   state.flipIm = sv.flipIm;
   flipImToggle.checked = sv.flipIm;
   state.palette = sv.palette;
@@ -752,11 +729,10 @@ function reprojectPreviousFrame(): void {
   fractalCtx.restore();
 }
 
-function paintField(field: EscapeField): void {
-  const img = colorizeEscapeField(field, state.palette, state.outcolorMode, colorPhase);
-  if (offscreen.width !== field.width || offscreen.height !== field.height) {
-    offscreen.width = field.width;
-    offscreen.height = field.height;
+function paintImageData(img: ImageData): void {
+  if (offscreen.width !== img.width || offscreen.height !== img.height) {
+    offscreen.width = img.width;
+    offscreen.height = img.height;
   }
   offscreenCtx.putImageData(img, 0, 0);
   fractalCtx.imageSmoothingEnabled = true;
@@ -764,7 +740,35 @@ function paintField(field: EscapeField): void {
   fractalCtx.drawImage(offscreen, 0, 0, fractalCanvas.width, fractalCanvas.height);
 }
 
+function paintField(field: EscapeField): void {
+  paintImageData(
+    colorizeEscapeField(
+      field,
+      state.palette,
+      state.outcolorMode,
+      colorPhase,
+      state.interiorMode ?? "flat",
+      Boolean(state.reliefShading),
+    ),
+  );
+}
+
+let cachedRenderedByGpu = false;
+
 function recolorOnly(): void {
+  if (cachedRenderedByGpu && renderBackend.value === "gpu" && !autopilotActive) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.max(1, Math.floor(viewportWidth * dpr));
+    const h = Math.max(1, Math.floor(viewportHeight * dpr));
+    const scaledView: ViewState = {
+      centerRe: state.view.centerRe,
+      centerIm: state.view.centerIm,
+      scale: state.view.scale / dpr,
+    };
+    if (renderGpuToCanvas(fractalCtx, fractalCanvas.width, fractalCanvas.height, w, h, { ...state, view: scaledView }, colorPhase)) {
+      return;
+    }
+  }
   if (!cachedField) {
     scheduleRender(false);
     return;
@@ -786,16 +790,53 @@ async function computeAndDraw(resolutionFactor: number): Promise<void> {
   const generation = ++renderGeneration;
   const params = { ...state, view: scaledView };
   const displayView = { ...state.view };
+  if (renderBackend.value === "gpu" && !autopilotActive) {
+    if (renderGpuToCanvas(fractalCtx, fractalCanvas.width, fractalCanvas.height, w, h, params, colorPhase)) {
+      cachedRenderedByGpu = true;
+      cachedFieldIsNative = true;
+      cachedDisplayView = displayView;
+      backendBadge.textContent = "GPU · fp64-em";
+      if (lastOrbitResult && orbitEnabled) {
+        drawOrbitOverlay(lastOrbitResult);
+      }
+      return;
+    }
+  }
+  cachedRenderedByGpu = false;
+  const ss = params.supersample ?? 1;
+  if (resolutionFactor >= 1 && ss > 1) {
+    const img = await renderSupersampledOffthread(w, h, params, compiledFormula, colorPhase, true);
+    if (generation !== renderGeneration) return;
+    cachedFieldIsNative = false;
+    cachedField = null;
+    cachedDisplayView = displayView;
+    backendBadge.textContent = `Web · ${ss}×${ss} AA`;
+    paintImageData(img);
+    if (lastOrbitResult && orbitEnabled) {
+      drawOrbitOverlay(lastOrbitResult);
+    }
+    return;
+  }
   const nativeSupported = isTauriRuntime() && resolutionFactor >= 1 &&
     ["mandelbrot", "julia", "burning_ship", "tricorn", "multibrot3"].includes(params.preset) &&
-    ["smooth", "bands", "binary"].includes(params.outcolorMode);
-  const gpu = renderBackend.value === "gpu" ? renderGpuField(w, h, params) : null;
-  const native = !gpu && nativeSupported && renderBackend.value !== "web" ? await renderNativeField(w, h, params) : null;
+    ["smooth", "bands", "binary"].includes(params.outcolorMode) &&
+    (!params.interiorMode || params.interiorMode === "flat") &&
+    !params.reliefShading;
+  const native = nativeSupported && renderBackend.value !== "web" ? await renderNativeField(w, h, params) : null;
   if (generation !== renderGeneration) return;
-  cachedFieldIsNative = native !== null || gpu !== null;
-  cachedField = gpu ?? native ?? renderEscapeField(w, h, params, compiledFormula, true);
+  let field: EscapeField;
+  if (native) {
+    field = native;
+  } else if (resolutionFactor >= 1 && typeof Worker !== "undefined") {
+    field = await renderFieldOffthread(w, h, params, compiledFormula, true);
+    if (generation !== renderGeneration) return;
+  } else {
+    field = renderEscapeField(w, h, params, compiledFormula, true);
+  }
+  cachedFieldIsNative = native !== null;
+  cachedField = field;
   cachedDisplayView = displayView;
-  backendBadge.textContent = gpu ? "GPU · f32" : native ? "Rust render · f64" : "Web render · f64";
+  backendBadge.textContent = native ? "Rust render · f64" : "Web render · f64";
   paintField(cachedField);
   if (lastOrbitResult && orbitEnabled) {
     drawOrbitOverlay(lastOrbitResult);
@@ -812,7 +853,7 @@ function scheduleRender(interactive = false): void {
   scheduleComparison(interactive);
   syncHash();
   syncHud();
-  if (interactive) {
+  if (interactive && !cachedRenderedByGpu) {
     reprojectPreviousFrame();
   }
   if (renderTimer !== null) {
@@ -826,8 +867,8 @@ function scheduleRender(interactive = false): void {
     window.requestAnimationFrame(() => {
       rafPending = false;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const factor = previewOnly ? 0.36 : Math.min(1, dpr);
-      computeAndDraw(factor);
+      const factor = previewOnly ? 0.36 : dpr;
+      void computeAndDraw(factor);
     });
   }
 
@@ -836,7 +877,7 @@ function scheduleRender(interactive = false): void {
       renderTimer = null;
       previewOnly = false;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      computeAndDraw(Math.min(1, dpr));
+      void computeAndDraw(dpr);
     }, 115);
   }
 }
@@ -849,79 +890,17 @@ function drawOrbitOverlay(
   scaleDpr = true,
 ): void {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  ctx.save();
-  if (scaleDpr) {
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  }
-  if (ctx === orbitCtx) {
-    ctx.clearRect(0, 0, width, height);
-  }
-  if (!orbit || orbit.points.length === 0) {
-    ctx.restore();
-    return;
-  }
-
-  const pts = orbit.points;
-  ctx.lineJoin = "round";
-  ctx.lineCap = "round";
-
-  ctx.beginPath();
-  for (let i = 1; i < pts.length; i++) {
-    const a = pts[i - 1], b = pts[i];
-    if (![a.re, a.im, b.re, b.im].every(Number.isFinite)) continue;
-    const [x0, y0] = complexToScreen(a), [x1, y1] = complexToScreen(b);
-    const segment = clipSegment(x0, y0, x1, y1, width, height);
-    if (!segment) continue;
-    ctx.moveTo(segment[0], segment[1]);
-    ctx.lineTo(segment[2], segment[3]);
-  }
-  ctx.strokeStyle = "rgba(56, 189, 248, 0.25)";
-  ctx.lineWidth = 4;
-  ctx.stroke();
-
-  ctx.strokeStyle = "rgba(248, 250, 252, 0.85)";
-  ctx.lineWidth = 1.25;
-  ctx.stroke();
-
-  let visibleNodes = 0;
-  for (let i = 1; i < pts.length && visibleNodes < 48; i++) {
-    const p = pts[i];
-    if (!Number.isFinite(p.re) || !Number.isFinite(p.im)) break;
-    const [sx, sy] = complexToScreen(p);
-    if (sx < -20 || sx > width + 20 || sy < -20 || sy > height + 20) continue;
-    visibleNodes++;
-    ctx.beginPath();
-    ctx.arc(sx, sy, i === pts.length - 1 ? 4 : 2.3, 0, Math.PI * 2);
-    ctx.fillStyle = orbit.escaped ? "#fbbf24" : "#38bdf8";
-    ctx.fill();
-  }
-
-  const start = pts[0];
-  if (Number.isFinite(start.re) && Number.isFinite(start.im)) {
-    const [x0, y0] = complexToScreen(start);
-    if (x0 >= 0 && x0 <= width && y0 >= 0 && y0 <= height) {
-      ctx.beginPath();
-      ctx.arc(x0, y0, 5.5, 0, Math.PI * 2);
-      ctx.fillStyle = "#f8fafc";
-      ctx.fill();
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = "#0ea5e9";
-      ctx.stroke();
-    }
-  }
-
-  // The selected parameter c may be on-screen even when its orbit is far away.
-  if (lastOrbitPoint && Number.isFinite(lastOrbitPoint.re) && Number.isFinite(lastOrbitPoint.im)) {
-    const [x, y] = complexToScreen(lastOrbitPoint);
-    if (x >= 0 && x <= width && y >= 0 && y <= height) {
-      ctx.beginPath();
-      ctx.moveTo(x - 6, y); ctx.lineTo(x + 6, y);
-      ctx.moveTo(x, y - 6); ctx.lineTo(x, y + 6);
-      ctx.strokeStyle = "#fbbf24"; ctx.lineWidth = 2; ctx.stroke();
-    }
-  }
-
-  ctx.restore();
+  renderOrbitOverlay({
+    orbit,
+    ctx,
+    isPrimaryCanvas: ctx === orbitCtx,
+    width,
+    height,
+    dpr,
+    scaleDpr,
+    selectedPoint: lastOrbitPoint,
+    complexToScreen,
+  });
 }
 
 async function updateOrbitAt(point: ComplexPoint): Promise<void> {
@@ -931,6 +910,7 @@ async function updateOrbitAt(point: ComplexPoint): Promise<void> {
   const token = ++orbitRequestToken;
   const isJulia = state.preset === "julia";
   let z0: ComplexPoint;
+  const fp = getFormulaParams(state);
   if (isJulia) {
     z0 = point;
   } else if (state.preset === "custom" && compiledFormula) {
@@ -939,6 +919,7 @@ async function updateOrbitAt(point: ComplexPoint): Promise<void> {
       state.customSeedMode,
       state.customZ0Re,
       state.customZ0Im,
+      fp,
     );
     z0 = seed.useC ? point : { re: seed.z0Re, im: seed.z0Im };
   } else {
@@ -953,6 +934,7 @@ async function updateOrbitAt(point: ComplexPoint): Promise<void> {
     state.maxIter,
     state.bailoutRadius,
     compiledFormula,
+    fp,
   );
   if (token !== orbitRequestToken) return;
 
@@ -1132,6 +1114,7 @@ function setPreset(preset: PresetId, reset = true): void {
   formulaError.hidden = true; formulaError.textContent = "";
   customSeedControls.hidden = preset !== "custom";
   juliaGroup.hidden = preset !== "julia";
+  syncFormulaParamsUi(state);
   if (reset) {
     resetViewForPreset(preset, true);
   }
@@ -1163,8 +1146,15 @@ function setOutcolorMode(mode: OutcolorMode): void {
   state.outcolorMode = mode;
   outcolorSelect.value = mode;
   syncHash();
-  if (renderBackend.value === "gpu" || isTauriRuntime() || (mode === "distance" && state.preset === "custom") ||
-      (cachedFieldIsNative && !["smooth", "bands", "binary"].includes(mode))) scheduleRender(false);
+  const needsRerender =
+    renderBackend.value === "gpu" ||
+    isTauriRuntime() ||
+    mode === "domain" ||
+    mode === "root-basin" ||
+    (mode === "distance" && state.preset === "custom") ||
+    (cachedFieldIsNative && !["smooth", "bands", "binary"].includes(mode)) ||
+    !cachedField;
+  if (needsRerender) scheduleRender(false);
   else recolorOnly();
 }
 
@@ -1231,6 +1221,7 @@ function runAutoLandmarks(scanCurrentViewport: boolean): void {
     state.customSeedMode,
     state.customZ0Re,
     state.customZ0Im,
+    getFormulaParams(state),
   );
   lastScannedFormula = compiledFormula.source;
   renderBookmarks();
@@ -1242,17 +1233,19 @@ function syncSeedNote(): void {
     seedNote.textContent = "";
     return;
   }
+  const fp = getFormulaParams(state);
   const seed = resolveCustomSeed(
     compiledFormula,
     state.customSeedMode,
     state.customZ0Re,
     state.customZ0Im,
+    fp,
   );
   if (seed.autoFallback) {
     seedNote.hidden = false;
     seedNote.textContent = "Auto seed switched to z₀ = c (pole/singularity detected at z = 0).";
   } else if (state.customSeedMode === "zero") {
-    const [re, im] = compiledFormula.eval(0, 0, 0.5, 0.2);
+    const [re, im] = compiledFormula.eval(0, 0, 0.5, 0.2, fp);
     if (!Number.isFinite(re) || !Number.isFinite(im)) {
       seedNote.hidden = false;
       seedNote.textContent = "Warning: z₀ = 0 hits NaN/Infinity for this formula. Switch to Auto, c, or Custom.";
@@ -1324,50 +1317,70 @@ function renderPaletteEditor(): void {
   });
 }
 function updatePalette(p: ReturnType<typeof getCustomPalette>): void {
-  try { setCustomPalette(p); paletteError.hidden = true; clearPaletteCache(); buildPaletteControls(); renderPaletteEditor(); recolorOnly(); syncHash(); }
-  catch (err) { paletteError.textContent = err instanceof Error ? err.message : "Invalid palette"; paletteError.hidden = false; renderPaletteEditor(); }
+  try {
+    setCustomPalette(p);
+    paletteError.hidden = true;
+    clearPaletteCache();
+    invalidateGpuPaletteCache();
+    buildPaletteControls();
+    renderPaletteEditor();
+    recolorOnly();
+    syncHash();
+  } catch (err) {
+    paletteError.textContent = err instanceof Error ? err.message : "Invalid palette";
+    paletteError.hidden = false;
+    renderPaletteEditor();
+  }
 }
 
-function exportHighDpiPng(): void {
-  const scaleFactor = 2;
-  const exportW = Math.min(3840, Math.max(1280, Math.floor(viewportWidth * scaleFactor)));
-  const exportH = Math.floor((exportW * viewportHeight) / Math.max(viewportWidth, 1));
-  const exportScale = state.view.scale * (viewportWidth / exportW);
+async function exportHighDpiPng(): Promise<void> {
+  const prevText = exportPngBtn.textContent;
+  exportPngBtn.disabled = true;
+  exportPngBtn.textContent = "Exporting PNG…";
+  try {
+    const scaleFactor = 2;
+    const exportW = Math.min(3840, Math.max(1280, Math.floor(viewportWidth * scaleFactor)));
+    const exportH = Math.floor((exportW * viewportHeight) / Math.max(viewportWidth, 1));
+    const exportScale = state.view.scale * (viewportWidth / exportW);
 
-  const exportField = renderEscapeField(
-    exportW,
-    exportH,
-    {
-      ...state,
-      view: {
-        centerRe: state.view.centerRe,
-        centerIm: state.view.centerIm,
-        scale: exportScale,
+    const img = await renderSupersampledOffthread(
+      exportW,
+      exportH,
+      {
+        ...state,
+        view: {
+          centerRe: state.view.centerRe,
+          centerIm: state.view.centerIm,
+          scale: exportScale,
+        },
       },
-    },
-    compiledFormula,
-    true,
-  );
-  const img = colorizeEscapeField(exportField, state.palette, state.outcolorMode, colorPhase);
+      compiledFormula,
+      colorPhase,
+      true,
+    );
 
-  const exportCanvas = document.createElement("canvas");
-  exportCanvas.width = exportW;
-  exportCanvas.height = exportH;
-  const ctx = exportCanvas.getContext("2d")!;
-  ctx.putImageData(img, 0, 0);
+    const exportCanvas = document.createElement("canvas");
+    exportCanvas.width = exportW;
+    exportCanvas.height = exportH;
+    const ctx = exportCanvas.getContext("2d")!;
+    ctx.putImageData(img, 0, 0);
 
-  if (orbitEnabled && lastOrbitResult) {
-    ctx.save();
-    ctx.scale(exportW / viewportWidth, exportH / viewportHeight);
-    drawOrbitOverlay(lastOrbitResult, ctx, viewportWidth, viewportHeight, false);
-    ctx.restore();
+    if (orbitEnabled && lastOrbitResult) {
+      ctx.save();
+      ctx.scale(exportW / viewportWidth, exportH / viewportHeight);
+      drawOrbitOverlay(lastOrbitResult, ctx, viewportWidth, viewportHeight, false);
+      ctx.restore();
+    }
+
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+    const link = document.createElement("a");
+    link.download = `dynamiq-${state.preset}-${stamp}.png`;
+    link.href = exportCanvas.toDataURL("image/png");
+    link.click();
+  } finally {
+    exportPngBtn.disabled = false;
+    exportPngBtn.textContent = prevText;
   }
-
-  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
-  const link = document.createElement("a");
-  link.download = `dynamiq-${state.preset}-${stamp}.png`;
-  link.href = exportCanvas.toDataURL("image/png");
-  link.click();
 }
 
 function applyCustomFormula(): void {
@@ -1636,7 +1649,7 @@ function wireEvents(): void {
       const expr = btn.dataset.example;
       if (!expr) return;
       formulaInput.value = expr;
-      if (activeView === "B" && compareState) { compareState.preset = "custom"; syncSelectedInspector(); formulaInput.value = expr; applyBFormula(); helpDialog.close(); return; }
+      if (activeView === "B" && compareState) { setAutopilot(false); compareState.preset = "custom"; syncSelectedInspector(); formulaInput.value = expr; applyBFormula(); helpDialog.close(); return; }
       state.preset = "custom";
       presetSelect.value = "custom";
       customSeedControls.hidden = false;
@@ -1675,7 +1688,39 @@ function wireEvents(): void {
 
   presetSelect.addEventListener("change", () => { setAutopilot(false); setPreset(presetSelect.value as PresetId, false); });
   outcolorSelect.addEventListener("change", () => setOutcolorMode(outcolorSelect.value as OutcolorMode));
+  interiorSelect.addEventListener("change", () => {
+    state.interiorMode = interiorSelect.value as InteriorMode;
+    syncHash();
+    scheduleRender(false);
+  });
+  reliefToggle.addEventListener("change", () => {
+    state.reliefShading = reliefToggle.checked;
+    syncHash();
+    if (!cachedField || renderBackend.value === "gpu" || (state.supersample ?? 1) > 1) scheduleRender(false);
+    else recolorOnly();
+  });
+  supersampleSelect.addEventListener("change", () => {
+    state.supersample = Number(supersampleSelect.value) as SupersampleLevel;
+    syncHash();
+    scheduleRender(false);
+  });
   paletteSelect.addEventListener("change", () => setPalette(paletteSelect.value as PaletteId));
+
+  const syncParam = (key: "paramP" | "paramA" | "paramB", raw: number, min: number, max: number) => {
+    if (!Number.isFinite(raw)) return;
+    state[key] = Math.max(min, Math.min(max, raw));
+    syncFormulaParamsUi(state);
+    scheduleRender(true);
+    if (orbitEnabled && (pinnedPoint ?? lastOrbitPoint)) {
+      void updateOrbitAt((pinnedPoint ?? lastOrbitPoint)!);
+    }
+  };
+  paramPRange.addEventListener("input", () => syncParam("paramP", Number(paramPRange.value), -4, 4));
+  paramPNum.addEventListener("change", () => syncParam("paramP", Number(paramPNum.value), -4, 4));
+  paramARange.addEventListener("input", () => syncParam("paramA", Number(paramARange.value), -10, 10));
+  paramANum.addEventListener("change", () => syncParam("paramA", Number(paramANum.value), -10, 10));
+  paramBRange.addEventListener("input", () => syncParam("paramB", Number(paramBRange.value), -10, 10));
+  paramBNum.addEventListener("change", () => syncParam("paramB", Number(paramBNum.value), -10, 10));
 
   let formulaTimerA: number | null = null;
   formulaInput.addEventListener("input", () => {
@@ -1783,7 +1828,9 @@ function wireEvents(): void {
     resetViewForPreset(state.preset, true);
     scheduleRender(false);
   });
-  exportPngBtn.addEventListener("click", exportHighDpiPng);
+  exportPngBtn.addEventListener("click", () => {
+    void exportHighDpiPng();
+  });
 
   viewport.addEventListener("contextmenu", (e) => {
     if (navMode === "zoom") e.preventDefault();
@@ -2030,10 +2077,29 @@ function wireEvents(): void {
 }
 
 async function init(): Promise<void> {
-  setupDeepZoom(initialDeepHash, () => {
-    const selected = activeView === "B" && compareState ? compareState : state;
-    return { re: selected.view.centerRe, im: selected.view.centerIm, scale: selected.view.scale * (activeView === "B" ? compareViewport.clientWidth : viewportWidth) / 240 };
-  });
+  setupDeepZoom(
+    initialDeepHash,
+    () => {
+      const selected = activeView === "B" && compareState ? compareState : state;
+      return {
+        re: selected.view.centerRe,
+        im: selected.view.centerIm,
+        scale: (selected.view.scale * (activeView === "B" ? compareViewport.clientWidth : viewportWidth)) / 240,
+        preset: selected.preset,
+        juliaRe: selected.juliaRe,
+        juliaIm: selected.juliaIm,
+      };
+    },
+    () => {
+      const selected = activeView === "B" && compareState ? compareState : state;
+      return {
+        palette: selected.palette,
+        outcolorMode: selected.outcolorMode,
+        colorPhase: activeView === "B" ? compareColorPhase : colorPhase,
+        reliefShading: Boolean(selected.reliefShading),
+      };
+    },
+  );
   buildPaletteControls();
   for (const j of JULIA_PRESETS) juliaPresetSelect.add(new Option(j.label, j.id));
   loadSavedViews(); renderSavedViews();
@@ -2051,7 +2117,12 @@ async function init(): Promise<void> {
   juliaReInput.value = String(state.juliaRe); juliaImInput.value = String(state.juliaIm);
   juliaPresetSelect.value = JULIA_PRESETS.find(j => j.re === state.juliaRe && j.im === state.juliaIm)?.id ?? "";
   maxIterNum.value = maxIterRange.value = String(state.maxIter); bailoutNum.value = bailoutRange.value = String(state.bailoutRadius);
-  outcolorSelect.value = state.outcolorMode; flipImToggle.checked = state.flipIm;
+  outcolorSelect.value = state.outcolorMode;
+  interiorSelect.value = state.interiorMode ?? "flat";
+  reliefToggle.checked = Boolean(state.reliefShading);
+  supersampleSelect.value = String(state.supersample ?? 1);
+  syncFormulaParamsUi(state);
+  flipImToggle.checked = state.flipIm;
   buildPaletteControls(); paletteEditor.hidden = state.palette !== "custom"; if (state.palette === "custom") renderPaletteEditor();
   syncSeedNote(); renderBookmarks();
   resizeCanvases();

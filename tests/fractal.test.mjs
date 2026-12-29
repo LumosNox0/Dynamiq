@@ -71,9 +71,14 @@ try {
  const base={preset:'mandelbrot',formula:'z^2+c',customSeedMode:'auto',customZ0Re:0,customZ0Im:0,juliaRe:-.745,juliaIm:.186,maxIter:64,bailoutRadius:4,outcolorMode:'smooth',flipIm:false,palette:'cobalt',view:{centerRe:0,centerIm:0,scale:4/64}};
  const gpu = await v.ssrLoadModule('/src/gpu.ts');
  assert.equal(gpu.supportsGpu(base), true);
- assert.equal(gpu.supportsGpu({...base, view:{...base.view,scale:1e-12}}), false);
+ assert.equal(gpu.supportsGpu({...base, view:{...base.view,scale:1e-12}}), true);
+ assert.equal(gpu.supportsGpu({...base, view:{...base.view,scale:1e-15}}), false);
+ for (const gp of ['mandelbrot','julia','burning_ship','tricorn','multibrot3','celtic']) assert.equal(gpu.supportsGpu({...base,preset:gp}), true, `gpu supports ${gp}`);
  assert.equal(gpu.supportsGpu({...base,preset:'custom'}), false);
  assert.equal(gpu.supportsGpu({...base,outcolorMode:'distance'}), false);
+ assert.equal(gpu.supportsGpu({...base,interiorMode:'lyapunov'}), false);
+ assert.equal(gpu.supportsGpu({...base,reliefShading:true}), false);
+ assert.equal(gpu.supportsGpu({...base,supersample:2}), false);
  assert.equal(gpu.supportsGpu({...base,view:{...base.view,scale:1e50}}), false);
  const zoom = await v.ssrLoadModule('/src/zoom.ts');
  assert.ok(zoom.scaleBy(1e-14, 0.1) < 1e-14);
@@ -83,6 +88,95 @@ try {
  assert.equal(zoom.precisionLimited({centerRe:-0.75,centerIm:0,scale:1e-18}),true);
  assert.equal(zoom.precisionLimited({centerRe:-0.75,centerIm:0,scale:1e-6}),false);
  assert.equal(gpu.renderGpuField(64,48,base), null); // No DOM/WebGL: graceful fallback.
- for (const preset of Object.keys(t.PRESET_META)) { const field=r.renderEscapeField(64,48,{...base,preset},f.compileFormula('z^2+c'),false); let u=new Set(field.iter).size; console.log(preset,'bands',u); assert.ok(u>2,preset); for (const mode of ['smooth','bands','binary','distance','angle','trap-min','trap-max','trap-mean']) {let image=r.colorizeEscapeField(field,'cobalt',mode); assert.equal(image.data.length,64*48*4); assert.ok(image.data.every(Number.isFinite));} }
- const a=r.renderEscapeField(64,48,{...base,preset:'mandelbrot'},null,false); const b=r.renderEscapeField(64,48,{...base,preset:'custom'},f.compileFormula('z^2+c'),false); assert.deepEqual(a.iter,b.iter); console.log('custom quadratic equals built-in');
+  for (const preset of Object.keys(t.PRESET_META)) { const field=r.renderEscapeField(64,48,{...base,preset},f.compileFormula('z^2+c'),false); let u=new Set(field.iter).size; console.log(preset,'bands',u); assert.ok(u>2,preset); for (const mode of ['smooth','bands','binary','distance','angle','root-basin','trap-min','trap-max','trap-mean']) {let image=r.colorizeEscapeField(field,'cobalt',mode); assert.equal(image.data.length,64*48*4); assert.ok(image.data.every(Number.isFinite));} }
+  const a=r.renderEscapeField(64,48,{...base,preset:'mandelbrot'},null,false); const b=r.renderEscapeField(64,48,{...base,preset:'custom'},f.compileFormula('z^2+c'),false); assert.deepEqual(a.iter,b.iter); console.log('custom quadratic equals built-in');
+  assert.throws(() => f.compileFormula('('.repeat(80) + 'z' + ')'.repeat(80)), /deeply nested/i);
+  const airplane = t.JULIA_PRESETS.find(j => j.id === 'airplane');
+  assert.ok(airplane && Math.abs(airplane.re - -1.754877666) < 1e-6 && airplane.im === 0, 'Airplane Julia constant');
+  const magField = r.renderEscapeField(64, 48, { ...base, preset: 'magnet', outcolorMode: 'distance' }, null, false);
+  assert.ok(magField.dist.some(d => Number.isFinite(d) && d > 0), 'magnet produces finite distance estimates');
+  const trapFieldA = r.renderEscapeField(64, 48, { ...base, preset: 'mandelbrot', outcolorMode: 'trap-min' }, null, true);
+  const trapFieldB = r.renderEscapeField(64, 48, { ...base, preset: 'mandelbrot', outcolorMode: 'trap-min' }, null, false);
+  assert.deepEqual(trapFieldA.trapMin, trapFieldB.trapMin, 'solid guessing skipped for trap modes');
+  const pRes = deep.renderDeepMandelbrot(deepView, 5, 2);
+  assert.equal(pRes.mode, 'perturbation');
+  assert.equal(deep.renderDeepMandelbrot({ ...ultra, maxIter: 2000 }, 2, 2).mode, 'perturbation');
+  // Newton root-basin colors converged pixels into multiple distinct hues
+  const nwField = r.renderEscapeField(48, 36, { ...base, preset: 'newton', outcolorMode: 'root-basin' }, null, false);
+  assert.ok(nwField.root && new Set(nwField.root).size >= 3, 'newton root-basin assigns multiple roots');
+  const nwImg = r.colorizeEscapeField(nwField, 'cobalt', 'root-basin');
+  assert.equal(nwImg.data.length, 48 * 36 * 4);
+  // Domain coloring produces varied phase/magnitude pixels
+  const domField = r.renderEscapeField(32, 24, { ...base, preset: 'custom', outcolorMode: 'domain' }, f.compileFormula('z^3 - 1'), false);
+  assert.ok(domField.domainPhase && domField.domainMag, 'domain buffers allocated');
+  const domImg = r.colorizeEscapeField(domField, 'cobalt', 'domain');
+  assert.ok(new Set(domImg.data).size > 20, 'domain coloring produces varied colors');
+  // Editable parameters (p, a, b) affect Phoenix and custom formulas
+  const phx1 = r.renderEscapeField(32, 24, { ...base, preset: 'phoenix', paramP: 0.5 }, null, false);
+  const phx2 = r.renderEscapeField(32, 24, { ...base, preset: 'phoenix', paramP: -0.5 }, null, false);
+  assert.notDeepEqual([...phx1.iter], [...phx2.iter], 'phoenix damping p changes render');
+  const cFormula = f.compileFormula('a*z^2 + b*z + p*c');
+  const cf1 = cFormula.eval(0.5, 0.2, 0.3, -0.4, { a: 1, b: 0, p: 0.5 });
+  const cf2 = cFormula.eval(0.5, 0.2, 0.3, -0.4, { a: 2, b: 0.5, p: 1.0 });
+  assert.ok(Math.hypot(cf1[0] - cf2[0], cf1[1] - cf2[1]) > 0.1, 'formula params a, b, p take effect');
+  // Interior modes & relief shading & supersampling
+  for (const interiorMode of ['lyapunov', 'curvature', 'stripe']) {
+    const intField = r.renderEscapeField(32, 24, { ...base, preset: 'mandelbrot', interiorMode }, null, true);
+    const img = r.colorizeEscapeField(intField, 'cobalt', 'smooth', 0, interiorMode, true);
+    assert.equal(img.data.length, 32 * 24 * 4);
+    assert.ok(img.data.every(Number.isFinite));
+  }
+  const aaImg = r.renderSupersampledImageData(24, 18, { ...base, supersample: 2, reliefShading: true }, null, 0, true);
+  assert.equal(aaImg.data.length, 24 * 18 * 4);
+  // Deep zoom multi-preset renders
+  for (const dp of ['julia', 'multibrot3', 'burning_ship']) {
+    const dv = { preset: dp, centerRe: '0', centerIm: '0', scale: '0.25', maxIter: 32, digits: 48, juliaRe: '-0.75', juliaIm: '0.11' };
+    const df = deep.renderDeepFractal(dv, 12, 8);
+    assert.equal(df.iter.length, 96, `deep ${dp} length`);
+    assert.ok(new Set(df.iter).size > 1, `deep ${dp} varies`);
+  }
+  // Regression: Floatexp perturbation + Zhuoran rebasing matches exact decimal.js on active boundaries
+  const { default: Decimal } = await import('decimal.js');
+  const exactDeep = (view, w, h) => {
+    const D = Decimal.clone({ precision: Math.max(80, view.digits) });
+    const re = new D(view.centerRe), im = new D(view.centerIm), sc = new D(view.scale);
+    const out = new Int32Array(w * h);
+    for (let y = 0; y < h; y++) {
+      const ci = im.plus(sc.mul(h / 2 - y));
+      for (let x = 0; x < w; x++) {
+        const cr = re.plus(sc.mul(x - w / 2));
+        let zr = new D(0), zi = new D(0), n = 0;
+        while (n < view.maxIter && zr.mul(zr).plus(zi.mul(zi)).lte(16)) {
+          if (view.preset === 'burning_ship') {
+            const ax = zr.abs(), ay = zi.abs();
+            const nr = ax.mul(ax).minus(ay.mul(ay)).plus(cr);
+            zi = ax.mul(ay).mul(2).plus(ci);
+            zr = nr;
+          } else if (view.preset === 'multibrot3') {
+            const r2 = zr.mul(zr), i2 = zi.mul(zi);
+            const nr = zr.mul(r2.minus(i2.mul(3))).plus(cr);
+            zi = zi.mul(r2.mul(3).minus(i2)).plus(ci);
+            zr = nr;
+          } else {
+            const rr = zr.mul(zr), ii = zi.mul(zi);
+            zi = zr.mul(zi).mul(2).plus(ci);
+            zr = rr.minus(ii).plus(cr);
+          }
+          n++;
+        }
+        out[y * w + x] = n;
+      }
+    }
+    return out;
+  };
+  for (const regView of [
+    { preset: 'burning_ship', centerRe: '-1.755', centerIm: '-0.025', scale: '1e-7', maxIter: 80, digits: 64 },
+    { preset: 'burning_ship', centerRe: '-1.8', centerIm: '0', scale: '1e-10', maxIter: 100, digits: 64 },
+    { preset: 'multibrot3', centerRe: '0.38504284540827016', centerIm: '0', scale: '1e-6', maxIter: 200, digits: 64 },
+  ]) {
+    const got = deep.renderDeepFractal(regView, 12, 10);
+    assert.equal(got.mode, 'perturbation', `perturbation mode for ${regView.preset}`);
+    assert.deepEqual([...got.iter], [...exactDeep(regView, 12, 10)], `exact decimal match for ${regView.preset} @ ${regView.centerRe}`);
+  }
+  console.log('PASS extra checks: all 10 new features verified');
 } finally {await v.close()}
