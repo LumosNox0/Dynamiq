@@ -1160,7 +1160,7 @@ export function setupHeightfieldMode(
       }
     }
     sceneParams.customSeedMode = (seedModeEl?.value as RenderParams["customSeedMode"]) || "auto";
-    sceneParams.maxIter = Math.max(32, Math.min(4000, Number(maxIterEl?.value ?? 256)));
+    sceneParams.maxIter = Math.max(32, Math.min(8000, Number(maxIterEl?.value ?? 256)));
     sceneParams.bailoutRadius = Math.max(2, Math.min(64, Number(bailoutEl?.value ?? 4)));
     sceneParams.paramA = Number(paramAEl?.value ?? 0);
     sceneParams.paramB = Number(paramBEl?.value ?? 0);
@@ -1393,7 +1393,7 @@ export function setupHeightfieldMode(
     document.body.appendChild(link);
     link.click();
     link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
   };
   const formatBytes = (n: number): string =>
     n >= 1024 * 1024 ? `${(n / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
@@ -1406,7 +1406,6 @@ export function setupHeightfieldMode(
       renderNow();
       const baseName = makeExportSlug();
       if (kind === "png" || kind === "png4k") {
-        let dataUrl = "";
         let label = `${baseName}.png`;
         if (kind === "png4k") {
           const prevW = canvas.width;
@@ -1418,19 +1417,20 @@ export function setupHeightfieldMode(
           const { raw } = ensureData();
           if (gpu) gpu.draw(targetW, targetH, settings);
           else renderHeightfieldToCanvas(canvas, raw.field, raw.colorImg, settings);
-          dataUrl = canvas.toDataURL("image/png");
-          canvas.width = prevW;
-          canvas.height = prevH;
-          renderNow();
           label = `${baseName}-4k.png`;
+          canvas.toBlob((blob) => {
+            canvas.width = prevW;
+            canvas.height = prevH;
+            renderNow();
+            if (blob) triggerDownload(blob, label);
+            if (statusEl) statusEl.textContent = blob ? `Exported ${label}` : "PNG export failed.";
+          }, "image/png");
         } else {
-          dataUrl = canvas.toDataURL("image/png");
+          canvas.toBlob((blob) => {
+            if (blob) triggerDownload(blob, label);
+            if (statusEl) statusEl.textContent = blob ? `Exported ${label}` : "PNG export failed.";
+          }, "image/png");
         }
-        const link = document.createElement("a");
-        link.download = label;
-        link.href = dataUrl;
-        link.click();
-        if (statusEl) statusEl.textContent = `Exported ${label}`;
         return;
       }
       const fmt = kind as MeshExportFormat;

@@ -508,7 +508,7 @@ function wireSelectedInspector(): void {
         const img = renderSupersampledImageData(width, height, params, compareFormula, compareColorPhase, true);
         const canvas = document.createElement("canvas"); canvas.width = width; canvas.height = height;
         canvas.getContext("2d")!.putImageData(img, 0, 0);
-        const link = document.createElement("a"); link.download = `dynamiq-view-b-${p.preset}.png`; link.href = canvas.toDataURL("image/png"); link.click();
+        canvas.toBlob((blob) => { if (blob) triggerBlobDownload(blob, `dynamiq-view-b-${p.preset}.png`); }, "image/png");
       } else {
         if (target.id === "reset-view") {
           const meta = PRESET_META[p.preset]; p.view = { centerRe: meta.defaultCenter.re, centerIm: meta.defaultCenter.im, scale: meta.defaultSpan / Math.max(compareViewport.clientWidth, 1) }; p.flipIm = meta.defaultFlipIm; flipImToggle.checked = p.flipIm;
@@ -1574,10 +1574,9 @@ async function exportHighDpiPng(): Promise<void> {
         recipeStatus.textContent = "PNG exported with embedded recipe metadata.";
       }
     } catch {
-      const link = document.createElement("a");
-      link.download = filename;
-      link.href = exportCanvas.toDataURL("image/png");
-      link.click();
+      exportCanvas.toBlob((blob) => {
+        if (blob) triggerBlobDownload(blob, filename);
+      }, "image/png");
     }
   } finally {
     exportPngBtn.disabled = false;

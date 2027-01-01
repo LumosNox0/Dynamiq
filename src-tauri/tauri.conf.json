@@ -5,7 +5,7 @@
   "identifier": "com.dynamiq.workbench",
   "build": {
     "beforeDevCommand": "npm run dev",
-    "devUrl": "http://localhost:1420",
+    "devUrl": "http://localhost:3000",
     "beforeBuildCommand": "npm run build",
     "frontendDist": "../dist"
   },
@@ -34,7 +34,7 @@
     "category": "GraphicsAndDesign",
     "shortDescription": "Interactive complex dynamics, 3D fractal sculpting, and Buddhabrot studio.",
     "longDescription": "Dynamiq is an interactive workbench for exploring escape-time fractals, custom complex expressions, 3D sculptural heightfields with OBJ/STL/GLB/glTF/PLY/DAE export, Buddhabrot density maps, and high-precision deep zoom.",
-    "licenseFile": "resources/LICENSE.txt",
+    "licenseFile": "resources/LICENSE.rtf",
     "resources": [
       "resources/README.txt",
       "resources/SHORTCUTS.txt",

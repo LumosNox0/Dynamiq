@@ -70,8 +70,8 @@ fn parse_fixed(input: &str, digits: u32) -> Result<BigInt, String> {
 
 fn calculate(request: &DeepRequest, cancel: &AtomicBool) -> Result<DeepField, String> {
     let total = request.width.checked_mul(request.height).ok_or("Invalid dimensions")?;
-    if total == 0 || total > MAX_PIXELS || request.width > 480 || request.height > 320
-        || !(32..=MAX_DIGITS).contains(&request.digits) || !(16..=2000).contains(&request.max_iter) {
+    if total == 0 || total > MAX_PIXELS || request.width > 3840 || request.height > 2560
+        || !(32..=MAX_DIGITS).contains(&request.digits) || !(16..=10_000).contains(&request.max_iter) {
         return Err("Unsupported precision, iterations, or dimensions".into());
     }
     let base = BigInt::from(10u8).pow(request.digits);

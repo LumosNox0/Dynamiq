@@ -498,7 +498,11 @@ function applyMicroBloom(rgb: Float32Array, width: number, height: number, stren
   }
 }
 
-export function renderBuddhabrotImageData(hist: BuddhabrotHistogram, opts: BuddhabrotOptions): ImageData {
+export function renderBuddhabrotImageData(
+  hist: BuddhabrotHistogram,
+  opts: BuddhabrotOptions,
+  skipBloom = false,
+): ImageData {
   const { width, height, r, g, b } = hist;
   const n = width * height;
   const data = new Uint8ClampedArray(n * 4);
@@ -526,14 +530,26 @@ export function renderBuddhabrotImageData(hist: BuddhabrotHistogram, opts: Buddh
     return Math.pow(lifted >= 1 ? 1 : lifted, gamma);
   };
 
-  const wantBloom = Boolean(opts.bloom) && n >= 2000;
+  const wantBloom = Boolean(opts.bloom) && !skipBloom && n >= 2000 && n <= 9_000_000;
   const hdr = wantBloom ? new Float32Array(n * 3) : null;
 
   let ho = 0, off = 0;
   for (let i = 0; i < n; i++, off += 4, ho += 3) {
-    const sr = stretch(r[i] * invR);
-    const sg = stretch(g[i] * invG);
-    const sb = stretch(b[i] * invB);
+    const rv = r[i];
+    const gv = g[i];
+    const bv = b[i];
+    if (rv === 0 && gv === 0 && bv === 0) {
+      if (!hdr) {
+        data[off] = 2;
+        data[off + 1] = 4;
+        data[off + 2] = 9;
+        data[off + 3] = 255;
+      }
+      continue;
+    }
+    const sr = rv > 0 ? stretch(rv * invR) : 0;
+    const sg = gv > 0 ? stretch(gv * invG) : 0;
+    const sb = bv > 0 ? stretch(bv * invB) : 0;
 
     let cr: number, cg: number, cb: number;
     if (isMono) {
@@ -733,12 +749,13 @@ export function setupBuddhabrotMode(): BuddhabrotModeController {
     if (blackValEl) blackValEl.textContent = `${Math.round(Number(blackEl?.value ?? 0.05) * 100)}%`;
   };
 
-  const paint = () => {
+  const paint = (isLivePreview = false) => {
     if (!hist) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     updateLabels();
-    ctx.putImageData(renderBuddhabrotImageData(hist, readOpts()), 0, 0);
+    const skipBloom = isLivePreview && hist.width * hist.height > 1_500_000;
+    ctx.putImageData(renderBuddhabrotImageData(hist, readOpts(), skipBloom), 0, 0);
   };
 
   const stop = () => {
@@ -762,7 +779,8 @@ export function setupBuddhabrotMode(): BuddhabrotModeController {
     const opts = readOpts();
     running = true;
     runStartMs = performance.now();
-    lastPaintMs = 0;
+    lastPaintMs = runStartMs;
+    let lastPaintCostMs = 0;
     let chunk = opts.sampling === "metropolis" ? 8000 : 14000;
 
     const tick = () => {
@@ -770,7 +788,7 @@ export function setupBuddhabrotMode(): BuddhabrotModeController {
       const remain = targetSamples - hist.samplesDone;
       if (remain <= 0) {
         running = false;
-        paint();
+        paint(false);
         if (statusEl) {
           const secs = Math.max(0.01, (performance.now() - runStartMs) / 1000);
           statusEl.textContent = `Done · ${hist.samplesDone.toLocaleString()} orbits · ${hist.hits.toLocaleString()} splats · ${zoom.toFixed(2)}× · ${secs.toFixed(1)}s`;
@@ -785,9 +803,17 @@ export function setupBuddhabrotMode(): BuddhabrotModeController {
       if (dt > 0.5) chunk = Math.max(1200, Math.min(45000, Math.round((thisChunk * 14) / dt)));
 
       const now = performance.now();
-      if (now - lastPaintMs > 130 || hist.samplesDone >= targetSamples) {
-        paint();
+      const px = hist.width * hist.height;
+      const baseIntervalMs = px > 4_000_000 ? 1500 : px > 1_500_000 ? 450 : 130;
+      const paintIntervalMs = Math.max(baseIntervalMs, lastPaintCostMs * 3);
+      if (hist.samplesDone >= targetSamples) {
+        paint(false);
         lastPaintMs = now;
+      } else if (now - lastPaintMs > paintIntervalMs) {
+        const pt0 = performance.now();
+        paint(true);
+        lastPaintCostMs = performance.now() - pt0;
+        lastPaintMs = performance.now();
       }
       if (statusEl) {
         const pct = Math.min(100, Math.round((hist.samplesDone / targetSamples) * 100));
@@ -796,7 +822,7 @@ export function setupBuddhabrotMode(): BuddhabrotModeController {
       }
       rafId = requestAnimationFrame(tick);
     };
-    tick();
+    rafId = requestAnimationFrame(tick);
   };
 
   const resetView = () => {
@@ -853,11 +879,11 @@ export function setupBuddhabrotMode(): BuddhabrotModeController {
   });
 
   // Instant re-tonemapping
-  exposureEl?.addEventListener("input", paint);
-  gammaEl?.addEventListener("input", paint);
-  blackEl?.addEventListener("input", paint);
-  paletteEl?.addEventListener("change", paint);
-  bloomEl?.addEventListener("change", paint);
+  exposureEl?.addEventListener("input", () => paint(false));
+  gammaEl?.addEventListener("input", () => paint(false));
+  blackEl?.addEventListener("input", () => paint(false));
+  paletteEl?.addEventListener("change", () => paint(false));
+  bloomEl?.addEventListener("change", () => paint(false));
 
   // Structural restarts
   presetEl?.addEventListener("change", () => {
@@ -927,11 +953,23 @@ export function setupBuddhabrotMode(): BuddhabrotModeController {
   }, { passive: false });
 
   exportBtn?.addEventListener("click", () => {
-    paint();
-    const link = document.createElement("a");
-    link.download = `dynamiq-${presetEl?.value ?? "mandelbrot"}-${modeEl?.value ?? "nebulabrot"}-${paletteEl?.value ?? "cosmic"}.png`;
-    link.href = canvas.toDataURL("image/png");
-    link.click();
+    paint(false);
+    const filename = `dynamiq-${presetEl?.value ?? "mandelbrot"}-${modeEl?.value ?? "nebulabrot"}-${paletteEl?.value ?? "cosmic"}.png`;
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        if (statusEl) statusEl.textContent = "PNG export failed.";
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.download = filename;
+      link.href = url;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      if (statusEl) statusEl.textContent = `Exported ${filename}`;
+    }, "image/png");
   });
 
   return { activate, deactivate, setCustomFormula: applyCustomFormula };

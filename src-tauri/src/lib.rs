@@ -242,7 +242,7 @@ struct NativeField {
 
 fn render_native(request: RenderRequest) -> Result<NativeField, String> {
     let total = request.width.checked_mul(request.height).ok_or("Invalid dimensions")?;
-    if total == 0 || total > 1_500_000 || request.max_iter == 0 || request.max_iter > 2000
+    if total == 0 || total > 60_000_000 || request.max_iter == 0 || request.max_iter > 10_000
         || !request.scale.is_finite() || request.scale <= 0.0
         || !request.center_re.is_finite() || !request.center_im.is_finite()
         || !request.julia_re.is_finite() || !request.julia_im.is_finite()
