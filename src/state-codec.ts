@@ -1,6 +1,9 @@
 import { getAllPalettes, getCustomPalette, setCustomPalette, validatePaletteJson } from "./palettes";
 import {
   PRESET_META,
+  type ColorLayer,
+  type ColorLayerBlend,
+  type ColorLayerMode,
   type CustomSeedMode,
   type InteriorMode,
   type OutcolorMode,
@@ -43,6 +46,36 @@ const VALID_OUTCOLOR: OutcolorMode[] = [
 
 const VALID_INTERIOR: InteriorMode[] = ["flat", "lyapunov", "curvature", "stripe"];
 const VALID_SEEDS: CustomSeedMode[] = ["auto", "zero", "c", "custom"];
+const VALID_BLENDS: ColorLayerBlend[] = ["normal", "screen", "multiply", "overlay"];
+const VALID_LAYER_MODES: ColorLayerMode[] = [
+  ...VALID_OUTCOLOR,
+  "interior-lyapunov",
+  "interior-curvature",
+  "interior-stripe",
+  "relief",
+];
+
+export function sanitizeColorLayers(raw: unknown): ColorLayer[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: ColorLayer[] = [];
+  for (const item of raw.slice(0, 8)) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Partial<ColorLayer>;
+    if (!obj.mode || !VALID_LAYER_MODES.includes(obj.mode)) continue;
+    const blend: ColorLayerBlend = obj.blend && VALID_BLENDS.includes(obj.blend) ? obj.blend : "normal";
+    const opacity = typeof obj.opacity === "number" && Number.isFinite(obj.opacity)
+      ? Math.max(0, Math.min(1, obj.opacity))
+      : 1;
+    out.push({
+      id: typeof obj.id === "string" && obj.id.length <= 32 ? obj.id : `ly_${out.length}`,
+      mode: obj.mode,
+      enabled: Boolean(obj.enabled),
+      opacity,
+      blend,
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
 
 export function loadSavedViewsFromStorage(): SavedView[] {
   try {
@@ -106,6 +139,7 @@ export function encodeRenderStateToHash(state: RenderParams, viewportWidth: numb
   params.set("oc", state.outcolorMode);
   if (state.interiorMode && state.interiorMode !== "flat") params.set("in", state.interiorMode);
   if (state.reliefShading) params.set("rel", "1");
+  if (state.layers && state.layers.length > 0) params.set("ly", JSON.stringify(state.layers));
   if (state.supersample && state.supersample > 1) params.set("aa", String(state.supersample));
   if (state.paramP !== undefined && state.paramP !== 0.5) params.set("pp", String(state.paramP));
   if (state.paramA !== undefined && state.paramA !== 1) params.set("pa", String(state.paramA));
@@ -171,6 +205,15 @@ export function decodeHashIntoState(hash: string, state: RenderParams, viewportW
     if (imRaw && VALID_INTERIOR.includes(imRaw)) state.interiorMode = imRaw;
     const rel = params.get("rel");
     if (rel !== null) state.reliefShading = rel === "1";
+    const lyRaw = params.get("ly");
+    if (lyRaw) {
+      try {
+        const cleaned = sanitizeColorLayers(JSON.parse(lyRaw));
+        if (cleaned) state.layers = cleaned;
+      } catch {
+        // Ignore invalid layer JSON
+      }
+    }
     const aa = num("aa");
     if (aa === 1 || aa === 2 || aa === 4) state.supersample = aa as SupersampleLevel;
     const pp = num("pp");
@@ -182,7 +225,7 @@ export function decodeHashIntoState(hash: string, state: RenderParams, viewportW
     const phase = num("phase");
     const colorPhase = phase !== null ? ((phase % 1) + 1) % 1 : undefined;
     const mi = num("mi");
-    if (mi !== null) state.maxIter = Math.max(16, Math.min(2000, Math.round(mi)));
+    if (mi !== null) state.maxIter = Math.max(16, Math.min(10000, Math.round(mi)));
     const bo = num("bo");
     if (bo !== null) state.bailoutRadius = Math.max(2, Math.min(100, bo));
     const fl = params.get("fl");
@@ -221,6 +264,7 @@ export function createSavedViewSnapshot(
     outcolorMode: state.outcolorMode,
     interiorMode: state.interiorMode,
     reliefShading: state.reliefShading,
+    layers: state.layers ? state.layers.map((l) => ({ ...l })) : undefined,
     supersample: state.supersample,
     paramP: state.paramP,
     paramA: state.paramA,

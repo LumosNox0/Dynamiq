@@ -1,6 +1,17 @@
 import { detectPresetFormula, formulaForPreset } from "./preset-formulas";
 import { analyzeOrbit, orbitToCsv } from "./analysis";
+import { setupBuddhabrotMode } from "./buddhabrot";
 import { setupDeepZoom } from "./deep-ui";
+import {
+  computeDualOrbit,
+  detectCyclePeriod,
+  drawDivergenceChart,
+  findCriticalPoints,
+} from "./dynamics-tools";
+import { setupHeightfieldMode } from "./heightfield";
+import { canvasToRecipePngBlob, extractRecipeFromPngBytes, makeSavedViewRecipe, triggerBlobDownload } from "./png-recipe";
+import { OrbitSonifier } from "./sonification";
+import { setupTimelineDialog } from "./timeline";
 import { precisionLimited, scaleBy } from "./zoom";
 import { renderGpuField, renderGpuToCanvas, invalidateGpuPaletteCache } from "./gpu";
 import { renderOrbitOverlay } from "./orbit-overlay";
@@ -17,6 +28,7 @@ import { compileFormula, type CompiledFormula } from "./formula";
 import {
   clearPaletteCache,
   colorizeEscapeField,
+  createDefaultColorLayers,
   discoverCustomLandmarks,
   findAutopilotTarget,
   getFormulaParams,
@@ -32,6 +44,9 @@ import {
   PRESET_BOOKMARKS,
   PRESET_META,
   type Bookmark,
+  type ColorLayer,
+  type ColorLayerBlend,
+  type ColorLayerMode,
   type ComplexPoint,
   type CustomSeedMode,
   type InteriorMode,
@@ -189,6 +204,45 @@ const zoomInBtn = el<HTMLButtonElement>("zoom-in");
 const zoomOutBtn = el<HTMLButtonElement>("zoom-out");
 const resetViewBtn = el<HTMLButtonElement>("reset-view");
 const exportPngBtn = el<HTMLButtonElement>("export-png");
+const exportResSelect = document.getElementById("export-res-select") as HTMLSelectElement | null;
+function computeExportWidth(viewWidth: number): number {
+  const mode = exportResSelect?.value ?? "auto";
+  if (mode === "3840") return 3840;
+  if (mode === "5120") return 5120;
+  if (mode === "7680") return 7680;
+  return Math.min(3840, Math.max(1280, Math.floor(viewWidth * 2)));
+}
+
+const soundBtn = document.getElementById("sound-btn") as HTMLButtonElement | null;
+const dropOverlay = document.getElementById("drop-overlay") as HTMLElement | null;
+const periodBadge = document.getElementById("period-badge") as HTMLElement | null;
+const findCriticalBtn = document.getElementById("find-critical-btn") as HTMLButtonElement | null;
+const criticalPointsList = document.getElementById("critical-points-list") as HTMLElement | null;
+const compositorToggle = document.getElementById("compositor-toggle") as HTMLInputElement | null;
+const compositorLayersEl = document.getElementById("compositor-layers") as HTMLElement | null;
+const compositorResetBtn = document.getElementById("compositor-reset") as HTMLButtonElement | null;
+const butterflyToggle = document.getElementById("butterfly-toggle") as HTMLInputElement | null;
+const butterflyControls = document.getElementById("butterfly-controls") as HTMLElement | null;
+const butterflyEpsSelect = document.getElementById("butterfly-eps") as HTMLSelectElement | null;
+const sonifyToggle = document.getElementById("sonify-toggle") as HTMLInputElement | null;
+const sonifyControls = document.getElementById("sonify-controls") as HTMLElement | null;
+const sonifyVolume = document.getElementById("sonify-volume") as HTMLInputElement | null;
+const sonifyVolVal = document.getElementById("sonify-vol-val") as HTMLElement | null;
+const orbitLyapRow = document.getElementById("orbit-lyap-row") as HTMLElement | null;
+const orbitLyapunov = document.getElementById("orbit-lyapunov") as HTMLElement | null;
+const orbitDivRow = document.getElementById("orbit-div-row") as HTMLElement | null;
+const orbitDiverge = document.getElementById("orbit-diverge") as HTMLElement | null;
+const divergenceChart = document.getElementById("divergence-chart") as HTMLCanvasElement | null;
+const importPngBtn = document.getElementById("import-png-btn") as HTMLButtonElement | null;
+const importPngFile = document.getElementById("import-png-file") as HTMLInputElement | null;
+const recipeStatus = document.getElementById("recipe-status") as HTMLElement | null;
+
+const sonifier = new OrbitSonifier();
+let deepZoomApi: { openDeepView: (v: import("./deep-math").DeepView) => void } | null = null;
+let lastSecondaryOrbit: OrbitResult | null = null;
+let butterflyEnabled = false;
+let compositorEnabled = false;
+let layerStack: ColorLayer[] = createDefaultColorLayers("smooth", "flat", false);
 
 let viewportWidth = 800;
 let viewportHeight = 600;
@@ -236,6 +290,83 @@ function syncFormulaParamsUi(p: RenderParams): void {
   paramARange.value = String(Math.max(-4, Math.min(4, fp.a)));
   paramBNum.value = String(fp.b);
   paramBRange.value = String(Math.max(-4, Math.min(4, fp.b)));
+}
+
+const LAYER_MODE_OPTIONS: Array<[ColorLayerMode, string]> = [
+  ["smooth", "Smooth (mu)"],
+  ["bands", "Bands"],
+  ["binary", "Binary"],
+  ["distance", "Distance Est."],
+  ["angle", "Escape Angle"],
+  ["root-basin", "Newton Roots"],
+  ["domain", "Domain f(z)"],
+  ["trap-min", "Trap Min"],
+  ["trap-max", "Trap Max"],
+  ["trap-mean", "Trap Mean"],
+  ["interior-lyapunov", "Int: Lyapunov"],
+  ["interior-curvature", "Int: Curvature"],
+  ["interior-stripe", "Int: Stripe"],
+  ["relief", "3D Relief"],
+];
+const LAYER_BLENDS: ColorLayerBlend[] = ["normal", "screen", "multiply", "overlay"];
+
+function syncLayerStackToState(): void {
+  state.layers = compositorEnabled ? layerStack.map((l) => ({ ...l })) : undefined;
+  if (compositorToggle) compositorToggle.checked = compositorEnabled;
+}
+
+function renderCompositorUi(): void {
+  if (!compositorLayersEl) return;
+  compositorLayersEl.replaceChildren();
+  layerStack.forEach((layer) => {
+    const row = document.createElement("div");
+    row.className = "layer-row";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = layer.enabled;
+    cb.title = "Enable layer";
+    cb.addEventListener("change", () => {
+      layer.enabled = cb.checked;
+      syncLayerStackToState();
+      syncHash();
+      scheduleRender(false);
+    });
+    const modeSel = document.createElement("select");
+    for (const [val, label] of LAYER_MODE_OPTIONS) {
+      modeSel.add(new Option(label, val, false, layer.mode === val));
+    }
+    modeSel.addEventListener("change", () => {
+      layer.mode = modeSel.value as ColorLayerMode;
+      syncLayerStackToState();
+      syncHash();
+      scheduleRender(false);
+    });
+    const blendSel = document.createElement("select");
+    for (const b of LAYER_BLENDS) {
+      blendSel.add(new Option(b, b, false, layer.blend === b));
+    }
+    blendSel.addEventListener("change", () => {
+      layer.blend = blendSel.value as ColorLayerBlend;
+      syncLayerStackToState();
+      syncHash();
+      recolorOnly();
+    });
+    const opRange = document.createElement("input");
+    opRange.type = "range";
+    opRange.className = "layer-opacity";
+    opRange.min = "0";
+    opRange.max = "1";
+    opRange.step = "0.02";
+    opRange.value = String(layer.opacity);
+    opRange.addEventListener("input", () => {
+      layer.opacity = Number(opRange.value);
+      syncLayerStackToState();
+      syncHash();
+      recolorOnly();
+    });
+    row.append(cb, modeSel, blendSel, opRange);
+    compositorLayersEl.append(row);
+  });
 }
 
 let compareState: RenderParams | null = null;
@@ -309,7 +440,7 @@ function syncSelectedInspector(): void {
   customZ0ReInput.value = String(p.customZ0Re); customZ0ImInput.value = String(p.customZ0Im);
   juliaReInput.value = String(p.juliaRe); juliaImInput.value = String(p.juliaIm);
   juliaPresetSelect.value = JULIA_PRESETS.find(j => j.re === p.juliaRe && j.im === p.juliaIm)?.id ?? "";
-  maxIterNum.value = String(p.maxIter); maxIterRange.value = String(Math.min(1024, p.maxIter));
+  maxIterNum.value = String(p.maxIter); maxIterRange.value = String(Math.min(2048, p.maxIter));
   bailoutNum.value = String(p.bailoutRadius); bailoutRange.value = String(Math.min(50, p.bailoutRadius));
   outcolorSelect.value = p.outcolorMode; paletteSelect.value = p.palette;
   interiorSelect.value = p.interiorMode ?? "flat";
@@ -371,7 +502,7 @@ function wireSelectedInspector(): void {
     const p = compareState;
     if (type === "click" && ["zoom-in", "zoom-out", "reset-view", "export-png"].includes(target.id)) {
       if (target.id === "export-png") {
-        const width = Math.min(3840, Math.max(1280, compareViewport.clientWidth * 2));
+        const width = computeExportWidth(compareViewport.clientWidth);
         const height = Math.max(1, Math.floor(width * compareViewport.clientHeight / Math.max(compareViewport.clientWidth, 1)));
         const params = { ...p, view: { ...p.view, scale: p.view.scale * compareViewport.clientWidth / width } };
         const img = renderSupersampledImageData(width, height, params, compareFormula, compareColorPhase, true);
@@ -419,7 +550,7 @@ function wireSelectedInspector(): void {
     } else if ((target.id === "param-b-range" && type === "input") || (target.id === "param-b-num" && type === "change")) {
       const n = Number(target.value); if (!Number.isFinite(n)) return; p.paramB = Math.max(-10, Math.min(10, n)); syncFormulaParamsUi(p);
     } else if ((target.id === "max-iter-range" && type === "input") || (target.id === "max-iter-num" && type === "change")) {
-      const n = Number(target.value); if (!Number.isFinite(n)) return; p.maxIter = Math.max(16, Math.min(2000, Math.round(n))); maxIterNum.value = String(p.maxIter); maxIterRange.value = String(Math.min(1024, p.maxIter));
+      const n = Number(target.value); if (!Number.isFinite(n)) return; p.maxIter = Math.max(16, Math.min(10000, Math.round(n))); maxIterNum.value = String(p.maxIter); maxIterRange.value = String(Math.min(2048, p.maxIter));
     } else if ((target.id === "bailout-range" && type === "input") || (target.id === "bailout-num" && type === "change")) {
       const n = Number(target.value); if (!Number.isFinite(n)) return; p.bailoutRadius = Math.max(2, Math.min(100, n)); bailoutNum.value = String(p.bailoutRadius); bailoutRange.value = String(Math.min(50, p.bailoutRadius));
     } else if (target.id === "flip-im-toggle" && type === "change") p.flipIm = flipImToggle.checked;
@@ -550,7 +681,7 @@ function applySavedView(sv: SavedView): void {
   juliaImInput.value = String(sv.juliaIm);
   state.maxIter = sv.maxIter;
   maxIterNum.value = String(sv.maxIter);
-  maxIterRange.value = String(Math.min(1024, sv.maxIter));
+  maxIterRange.value = String(Math.min(2048, sv.maxIter));
   state.bailoutRadius = sv.bailoutRadius;
   bailoutNum.value = String(sv.bailoutRadius);
   bailoutRange.value = String(Math.min(50, sv.bailoutRadius));
@@ -561,6 +692,16 @@ function applySavedView(sv: SavedView): void {
   interiorSelect.value = state.interiorMode;
   state.reliefShading = Boolean(sv.reliefShading);
   reliefToggle.checked = state.reliefShading;
+  if (sv.layers && sv.layers.length > 0) {
+    layerStack = sv.layers.map((l) => ({ ...l }));
+    compositorEnabled = true;
+    state.layers = layerStack.map((l) => ({ ...l }));
+  } else {
+    compositorEnabled = false;
+    state.layers = undefined;
+  }
+  syncLayerStackToState();
+  renderCompositorUi();
   state.supersample = sv.supersample ?? 1;
   supersampleSelect.value = String(state.supersample);
   state.paramA = sv.paramA ?? 1;
@@ -749,6 +890,7 @@ function paintField(field: EscapeField): void {
       colorPhase,
       state.interiorMode ?? "flat",
       Boolean(state.reliefShading),
+      state.layers,
     ),
   );
 }
@@ -757,7 +899,7 @@ let cachedRenderedByGpu = false;
 
 function recolorOnly(): void {
   if (cachedRenderedByGpu && renderBackend.value === "gpu" && !autopilotActive) {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
     const w = Math.max(1, Math.floor(viewportWidth * dpr));
     const h = Math.max(1, Math.floor(viewportHeight * dpr));
     const scaledView: ViewState = {
@@ -821,7 +963,8 @@ async function computeAndDraw(resolutionFactor: number): Promise<void> {
     ["mandelbrot", "julia", "burning_ship", "tricorn", "multibrot3"].includes(params.preset) &&
     ["smooth", "bands", "binary"].includes(params.outcolorMode) &&
     (!params.interiorMode || params.interiorMode === "flat") &&
-    !params.reliefShading;
+    !params.reliefShading &&
+    !(params.layers && params.layers.some((l) => l.enabled));
   const native = nativeSupported && renderBackend.value !== "web" ? await renderNativeField(w, h, params) : null;
   if (generation !== renderGeneration) return;
   let field: EscapeField;
@@ -866,7 +1009,7 @@ function scheduleRender(interactive = false): void {
     rafPending = true;
     window.requestAnimationFrame(() => {
       rafPending = false;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = Math.min(window.devicePixelRatio || 1, 3);
       const factor = previewOnly ? 0.36 : dpr;
       void computeAndDraw(factor);
     });
@@ -876,7 +1019,7 @@ function scheduleRender(interactive = false): void {
     renderTimer = window.setTimeout(() => {
       renderTimer = null;
       previewOnly = false;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = Math.min(window.devicePixelRatio || 1, 3);
       void computeAndDraw(dpr);
     }, 115);
   }
@@ -889,9 +1032,10 @@ function drawOrbitOverlay(
   height = viewportHeight,
   scaleDpr = true,
 ): void {
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
   renderOrbitOverlay({
     orbit,
+    secondaryOrbit: butterflyEnabled ? lastSecondaryOrbit : null,
     ctx,
     isPrimaryCanvas: ctx === orbitCtx,
     width,
@@ -927,7 +1071,21 @@ async function updateOrbitAt(point: ComplexPoint): Promise<void> {
   }
   const c: ComplexPoint = isJulia ? { re: state.juliaRe, im: state.juliaIm } : point;
 
-  const result = await computeOrbit(
+  const eps = Number(butterflyEpsSelect?.value ?? 1e-9);
+  const dual = butterflyEnabled
+    ? computeDualOrbit(
+        state.preset,
+        z0,
+        c,
+        eps,
+        state.maxIter,
+        state.bailoutRadius,
+        compiledFormula,
+        fp,
+        isJulia,
+      )
+    : null;
+  const result = dual ? dual.primary : await computeOrbit(
     state.preset,
     z0,
     c,
@@ -939,6 +1097,7 @@ async function updateOrbitAt(point: ComplexPoint): Promise<void> {
   if (token !== orbitRequestToken) return;
 
   lastOrbitResult = result;
+  lastSecondaryOrbit = dual ? dual.perturbed : null;
   drawOrbitOverlay(result);
 
   orbitCard.hidden = false;
@@ -948,11 +1107,39 @@ async function updateOrbitAt(point: ComplexPoint): Promise<void> {
     : `Not escaped (≤ ${state.maxIter})`;
   orbitSteps.textContent = `${result.points.length - 1} · ${result.source}`;
   const stats = analyzeOrbit(result);
+  const detectedPeriod =
+    stats.apparentPeriod ??
+    (!result.escaped
+      ? detectCyclePeriod(state.preset, z0, c, state.maxIter, state.bailoutRadius, compiledFormula, fp)
+      : null);
+  if (periodBadge) {
+    if (detectedPeriod !== null) {
+      periodBadge.hidden = false;
+      periodBadge.textContent = `p = ${detectedPeriod}`;
+    } else {
+      periodBadge.hidden = true;
+    }
+  }
+  sonifier.updateFromOrbit(result, detectedPeriod);
+
+  if (dual && orbitLyapRow && orbitLyapunov && orbitDivRow && orbitDiverge && divergenceChart) {
+    orbitLyapRow.hidden = false;
+    orbitDivRow.hidden = false;
+    divergenceChart.hidden = false;
+    orbitLyapunov.textContent = dual.lyapunovEstimate === null ? "—" : dual.lyapunovEstimate.toFixed(4);
+    orbitDiverge.textContent = dual.divergenceIter === null ? "Coupled" : `step ${dual.divergenceIter}`;
+    drawDivergenceChart(divergenceChart, dual);
+  } else {
+    if (orbitLyapRow) orbitLyapRow.hidden = true;
+    if (orbitDivRow) orbitDivRow.hidden = true;
+    if (divergenceChart) divergenceChart.hidden = true;
+  }
+
   const format = (v: number | null) => v === null ? "—" : v.toPrecision(5);
   orbitFinal.textContent = format(stats.finalMagnitude);
   orbitRange.textContent = `${format(stats.minMagnitude)} / ${format(stats.maxMagnitude)}`;
   orbitDelta.textContent = format(stats.lastStep);
-  orbitPattern.textContent = result.escaped ? "Escaped" : stats.apparentPeriod === 1 ? "Possibly converging" : stats.apparentPeriod ? `Possible period ${stats.apparentPeriod}` : "No pattern detected";
+  orbitPattern.textContent = result.escaped ? "Escaped" : detectedPeriod === 1 ? "Possibly converging" : detectedPeriod ? `Possible period ${detectedPeriod}` : "No pattern detected";
   orbitTableBody.replaceChildren();
   for (const [i, p] of result.points.slice(0, 100).entries()) {
     const row = document.createElement("tr");
@@ -967,6 +1154,8 @@ async function updateOrbitAt(point: ComplexPoint): Promise<void> {
 function clearOrbitDisplay(): void {
   orbitRequestToken++;
   lastOrbitResult = null;
+  lastSecondaryOrbit = null;
+  if (periodBadge) periodBadge.hidden = true;
   orbitCtx.clearRect(0, 0, orbitCanvas.width, orbitCanvas.height);
   if (!pinnedPoint) {
     orbitCard.hidden = true;
@@ -1092,7 +1281,7 @@ function resizeCanvases(): void {
   viewportWidth = Math.max(1, Math.floor(rect.width));
   viewportHeight = Math.max(1, Math.floor(rect.height));
 
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
   fractalCanvas.width = Math.max(1, Math.floor(viewportWidth * dpr));
   fractalCanvas.height = Math.max(1, Math.floor(viewportHeight * dpr));
   orbitCanvas.width = fractalCanvas.width;
@@ -1178,7 +1367,7 @@ function applyBookmark(bm: Bookmark): void {
   if (bm.maxIter !== undefined) {
     state.maxIter = bm.maxIter;
     maxIterNum.value = String(bm.maxIter);
-    maxIterRange.value = String(Math.min(1024, bm.maxIter));
+    maxIterRange.value = String(Math.min(2048, bm.maxIter));
   }
   if (bm.palette) {
     state.palette = bm.palette;
@@ -1338,9 +1527,8 @@ async function exportHighDpiPng(): Promise<void> {
   exportPngBtn.disabled = true;
   exportPngBtn.textContent = "Exporting PNG…";
   try {
-    const scaleFactor = 2;
-    const exportW = Math.min(3840, Math.max(1280, Math.floor(viewportWidth * scaleFactor)));
-    const exportH = Math.floor((exportW * viewportHeight) / Math.max(viewportWidth, 1));
+    const exportW = computeExportWidth(viewportWidth);
+    const exportH = Math.max(1, Math.floor((exportW * viewportHeight) / Math.max(viewportWidth, 1)));
     const exportScale = state.view.scale * (viewportWidth / exportW);
 
     const img = await renderSupersampledOffthread(
@@ -1373,13 +1561,49 @@ async function exportHighDpiPng(): Promise<void> {
     }
 
     const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
-    const link = document.createElement("a");
-    link.download = `dynamiq-${state.preset}-${stamp}.png`;
-    link.href = exportCanvas.toDataURL("image/png");
-    link.click();
+    const filename = `dynamiq-${state.preset}-${stamp}.png`;
+    try {
+      const recipe = makeSavedViewRecipe(
+        snapshotCurrentView(`Export ${state.preset}`),
+        state.palette === "custom" ? getCustomPalette() : undefined,
+      );
+      const blob = await canvasToRecipePngBlob(exportCanvas, recipe);
+      triggerBlobDownload(blob, filename);
+      if (recipeStatus) {
+        recipeStatus.hidden = false;
+        recipeStatus.textContent = "PNG exported with embedded recipe metadata.";
+      }
+    } catch {
+      const link = document.createElement("a");
+      link.download = filename;
+      link.href = exportCanvas.toDataURL("image/png");
+      link.click();
+    }
   } finally {
     exportPngBtn.disabled = false;
     exportPngBtn.textContent = prevText;
+  }
+}
+
+async function importRecipeFile(file: File): Promise<void> {
+  if (!recipeStatus) return;
+  recipeStatus.hidden = false;
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const recipe = extractRecipeFromPngBytes(bytes);
+    if (!recipe) {
+      recipeStatus.textContent = "No Dynamiq recipe found inside that PNG.";
+      return;
+    }
+    if (recipe.deepView) {
+      deepZoomApi?.openDeepView(recipe.deepView);
+      recipeStatus.textContent = "Restored deep-zoom recipe from PNG.";
+    } else if (recipe.savedView) {
+      applySavedView(recipe.savedView);
+      recipeStatus.textContent = `Restored "${recipe.savedView.name}" from PNG.`;
+    }
+  } catch {
+    recipeStatus.textContent = "Could not read recipe from PNG.";
   }
 }
 
@@ -1774,10 +1998,10 @@ function wireEvents(): void {
   juliaImInput.addEventListener("input", syncJulia);
 
   const syncMaxIter = (value: number) => {
-    const clamped = Math.max(16, Math.min(2000, Math.round(value)));
+    const clamped = Math.max(16, Math.min(10000, Math.round(value)));
     state.maxIter = clamped;
     maxIterNum.value = String(clamped);
-    maxIterRange.value = String(Math.min(1024, clamped));
+    maxIterRange.value = String(Math.min(2048, clamped));
     scheduleRender(true);
     if (orbitEnabled && (pinnedPoint ?? lastOrbitPoint)) {
       void updateOrbitAt((pinnedPoint ?? lastOrbitPoint)!);
@@ -1832,7 +2056,128 @@ function wireEvents(): void {
     void exportHighDpiPng();
   });
 
+  // Round-trip PNG recipe import (file picker + drag-and-drop on viewport)
+  importPngBtn?.addEventListener("click", () => importPngFile?.click());
+  importPngFile?.addEventListener("change", () => {
+    const file = importPngFile.files?.[0];
+    if (file) void importRecipeFile(file);
+    importPngFile.value = "";
+  });
+  viewport.addEventListener("dragover", (e) => {
+    if (e.dataTransfer?.types.includes("Files")) {
+      e.preventDefault();
+      if (dropOverlay) dropOverlay.hidden = false;
+    }
+  });
+  viewport.addEventListener("dragleave", (e) => {
+    if (e.target === viewport && dropOverlay) dropOverlay.hidden = true;
+  });
+  viewport.addEventListener("drop", (e) => {
+    if (dropOverlay) dropOverlay.hidden = true;
+    const file = e.dataTransfer?.files?.[0];
+    if (file && (file.type === "image/png" || file.name.toLowerCase().endsWith(".png"))) {
+      e.preventDefault();
+      void importRecipeFile(file);
+    }
+  });
+
+  // Layer Compositor controls
+  compositorToggle?.addEventListener("change", () => {
+    compositorEnabled = compositorToggle.checked;
+    syncLayerStackToState();
+    syncHash();
+    scheduleRender(false);
+  });
+  compositorResetBtn?.addEventListener("click", () => {
+    layerStack = createDefaultColorLayers(state.outcolorMode, state.interiorMode ?? "flat", Boolean(state.reliefShading));
+    syncLayerStackToState();
+    renderCompositorUi();
+    syncHash();
+    scheduleRender(false);
+  });
+
+  // Butterfly Dual-Orbit controls
+  butterflyToggle?.addEventListener("change", () => {
+    butterflyEnabled = butterflyToggle.checked;
+    if (butterflyControls) butterflyControls.hidden = !butterflyEnabled;
+    if (butterflyEnabled && !orbitEnabled) {
+      orbitToggle.checked = true;
+      orbitToggle.dispatchEvent(new Event("change"));
+    } else if (orbitEnabled) {
+      void updateOrbitAt(pinnedPoint ?? lastOrbitPoint ?? cursorComplexPt);
+    }
+  });
+  butterflyEpsSelect?.addEventListener("change", () => {
+    if (orbitEnabled && butterflyEnabled) {
+      void updateOrbitAt(pinnedPoint ?? lastOrbitPoint ?? cursorComplexPt);
+    }
+  });
+
+  // Critical-point finder for custom formulas
+  findCriticalBtn?.addEventListener("click", () => {
+    if (!criticalPointsList || !compiledFormula) return;
+    const roots = findCriticalPoints(
+      compiledFormula,
+      { re: state.view.centerRe, im: state.view.centerIm },
+      getFormulaParams(state),
+    );
+    criticalPointsList.replaceChildren();
+    if (roots.length === 0) {
+      const msg = document.createElement("span");
+      msg.className = "hint";
+      msg.textContent = "No critical points found.";
+      criticalPointsList.append(msg);
+      return;
+    }
+    for (const root of roots) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "chip chip-bookmark";
+      chip.textContent = `z₀ = ${formatComplex(root.re, root.im, 2)}`;
+      chip.title = "Use this critical point as initial z₀ seed";
+      chip.addEventListener("click", () => {
+        state.customSeedMode = "custom";
+        state.customZ0Re = root.re;
+        state.customZ0Im = root.im;
+        seedSelect.value = "custom";
+        customZ0Group.hidden = false;
+        customZ0ReInput.value = String(root.re);
+        customZ0ImInput.value = String(root.im);
+        syncSeedNote();
+        runAutoLandmarks(false);
+        scheduleRender(false);
+      });
+      criticalPointsList.append(chip);
+    }
+  });
+
+  // Orbit Sonification toggle + volume
+  const setSonifyActive = (active: boolean) => {
+    if (active) {
+      const started = sonifier.start();
+      if (!started) active = false;
+      if (active && !orbitEnabled) {
+        orbitToggle.checked = true;
+        orbitToggle.dispatchEvent(new Event("change"));
+      }
+    } else {
+      sonifier.stop();
+    }
+    if (sonifyToggle) sonifyToggle.checked = active;
+    if (sonifyControls) sonifyControls.hidden = !active;
+    soundBtn?.classList.toggle("active", active);
+  };
+  sonifyToggle?.addEventListener("change", () => setSonifyActive(sonifyToggle.checked));
+  soundBtn?.addEventListener("click", () => setSonifyActive(!sonifier.isEnabled()));
+  sonifyVolume?.addEventListener("input", () => {
+    const v = Number(sonifyVolume.value);
+    sonifier.setVolume(v);
+    if (sonifyVolVal) sonifyVolVal.textContent = `${Math.round(v * 100)}%`;
+  });
+  window.addEventListener("pagehide", () => sonifier.stop());
+
   viewport.addEventListener("contextmenu", (e) => {
+    if ((e.target as HTMLElement | null)?.closest(".app-mode-view")) return;
     if (navMode === "zoom") e.preventDefault();
   });
 
@@ -1849,7 +2194,7 @@ function wireEvents(): void {
   };
   viewport.addEventListener("pointerdown", (e) => {
     if (e.pointerType !== "touch") return;
-    if ((e.target as HTMLElement).closest(".hud-controls, .hud-top-right, .panel-toggle")) return;
+    if ((e.target as HTMLElement).closest(".hud-controls, .hud-mode-switch, .hud-top-right, .panel-toggle, .app-mode-view")) return;
     if (autopilotActive) setAutopilot(false);
     if (touches.size === 0) { touchMoved = false; touchMulti = false; touchStart = { x: e.clientX, y: e.clientY }; }
     touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -1895,7 +2240,7 @@ function wireEvents(): void {
 
   viewport.addEventListener("pointerdown", (e) => {
     if (e.pointerType === "touch") return;
-    if ((e.target as HTMLElement).closest(".hud-controls, .hud-top-right, .panel-toggle")) return;
+    if ((e.target as HTMLElement).closest(".hud-controls, .hud-mode-switch, .hud-top-right, .panel-toggle, .app-mode-view")) return;
     const rect = viewport.getBoundingClientRect();
     cursorScreenX = e.clientX - rect.left;
     cursorScreenY = e.clientY - rect.top;
@@ -1924,6 +2269,7 @@ function wireEvents(): void {
 
   viewport.addEventListener("pointermove", (e) => {
     if (e.pointerType === "touch") return;
+    if ((e.target as HTMLElement | null)?.closest(".app-mode-view")) return;
     const rect = viewport.getBoundingClientRect();
     cursorScreenX = e.clientX - rect.left;
     cursorScreenY = e.clientY - rect.top;
@@ -1985,6 +2331,7 @@ function wireEvents(): void {
   viewport.addEventListener("pointercancel", endPointer);
 
   viewport.addEventListener("dblclick", (e) => {
+    if ((e.target as HTMLElement | null)?.closest(".hud-controls, .hud-mode-switch, .hud-top-right, .panel-toggle, .app-mode-view")) return;
     if (orbitEnabled || navMode === "zoom") return;
     const rect = viewport.getBoundingClientRect();
     zoomAt(e.clientX - rect.left, e.clientY - rect.top, 0.5);
@@ -1993,6 +2340,7 @@ function wireEvents(): void {
   viewport.addEventListener(
     "wheel",
     (e) => {
+      if ((e.target as HTMLElement | null)?.closest(".app-mode-view")) return;
       e.preventDefault();
       if (autopilotActive) setAutopilot(false);
       const rect = viewport.getBoundingClientRect();
@@ -2003,9 +2351,24 @@ function wireEvents(): void {
   );
 
   window.addEventListener("keydown", (e) => {
-    if (el<HTMLDialogElement>("deep-dialog").open) return;
+    if (
+      el<HTMLDialogElement>("deep-dialog").open ||
+      (document.getElementById("timeline-dialog") as HTMLDialogElement | null)?.open
+    ) {
+      return;
+    }
     const tag = (e.target as HTMLElement | null)?.tagName;
-    if (tag === "INPUT" || tag === "TEXTAREA") return;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+
+    if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (e.key === "1") { e.preventDefault(); (window as unknown as { __dynamiqSetMode?: (m: string) => void }).__dynamiqSetMode?.("2d"); return; }
+      if (e.key === "2") { e.preventDefault(); (window as unknown as { __dynamiqSetMode?: (m: string) => void }).__dynamiqSetMode?.("3d"); return; }
+      if (e.key === "3") { e.preventDefault(); (window as unknown as { __dynamiqSetMode?: (m: string) => void }).__dynamiqSetMode?.("buddhabrot"); return; }
+    }
+
+    if (document.getElementById("app")?.classList.contains("studio-mode-active")) {
+      return;
+    }
 
     if (e.key === "?") {
       e.preventDefault();
@@ -2039,6 +2402,8 @@ function wireEvents(): void {
       orbitToggle.dispatchEvent(new Event("change"));
     } else if (k === "c") {
       setCycling(!cycling);
+    } else if (k === "s") {
+      soundBtn?.click();
     } else if (k === "a") {
       setAutopilot(!autopilotActive);
     } else if (k === "f" && e.shiftKey) {
@@ -2077,7 +2442,7 @@ function wireEvents(): void {
 }
 
 async function init(): Promise<void> {
-  setupDeepZoom(
+  deepZoomApi = setupDeepZoom(
     initialDeepHash,
     () => {
       const selected = activeView === "B" && compareState ? compareState : state;
@@ -2100,6 +2465,67 @@ async function init(): Promise<void> {
       };
     },
   );
+  const mode3d = setupHeightfieldMode(() => ({
+    params: activeView === "B" && compareState ? compareState : state,
+    compiledFormula: activeView === "B" && compareState ? compareFormula : compiledFormula,
+    colorPhase: activeView === "B" ? compareColorPhase : colorPhase,
+    viewportWidth: activeView === "B" ? Math.max(1, compareViewport.clientWidth) : viewportWidth,
+  }));
+  const modeBb = setupBuddhabrotMode();
+
+  const setAppMode = (mode: "2d" | "3d" | "buddhabrot") => {
+    const appRoot = document.getElementById("app");
+    if (appRoot) appRoot.classList.toggle("studio-mode-active", mode !== "2d");
+    document.querySelectorAll<HTMLButtonElement>("[data-app-mode]").forEach((btn) => {
+      const isActive = btn.dataset.appMode === mode;
+      btn.classList.toggle("active", isActive);
+      btn.setAttribute("aria-selected", String(isActive));
+    });
+    const areaId = new URLSearchParams(window.location.search).get("workspace-area");
+    if (areaId && window.parent && window.parent !== window) {
+      const host = window.parent as Window & { workspaceModeChanged?: (id: string, m: "2d" | "3d" | "buddhabrot") => void };
+      host.workspaceModeChanged?.(areaId, mode);
+    }
+    if (mode === "3d") {
+      modeBb.deactivate();
+      mode3d.activate();
+    } else if (mode === "buddhabrot") {
+      mode3d.deactivate();
+      modeBb.activate();
+    } else {
+      mode3d.deactivate();
+      modeBb.deactivate();
+      resizeCanvases();
+      scheduleRender(false);
+    }
+  };
+  (window as unknown as { __dynamiqSetMode?: (m: "2d" | "3d" | "buddhabrot") => void }).__dynamiqSetMode = setAppMode;
+
+  document.querySelectorAll<HTMLButtonElement>("[data-app-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const m = btn.dataset.appMode;
+      if (m === "2d" || m === "3d" || m === "buddhabrot") setAppMode(m);
+    });
+  });
+  document.getElementById("heightfield-open")?.addEventListener("click", () => setAppMode("3d"));
+  document.getElementById("buddhabrot-open")?.addEventListener("click", () => setAppMode("buddhabrot"));
+  setupTimelineDialog({
+    captureState: () => ({ params: { ...state, view: { ...state.view } }, colorPhase }),
+    applyFrame: (frame, interactive) => {
+      state.view.centerRe = frame.centerRe;
+      state.view.centerIm = frame.centerIm;
+      state.view.scale = frame.scale;
+      colorPhase = frame.colorPhase;
+      state.juliaRe = frame.juliaRe;
+      state.juliaIm = frame.juliaIm;
+      state.paramA = frame.paramA;
+      state.paramB = frame.paramB;
+      state.paramP = frame.paramP;
+      syncFormulaParamsUi(state);
+      scheduleRender(interactive);
+    },
+    getCanvas: () => fractalCanvas,
+  });
   buildPaletteControls();
   for (const j of JULIA_PRESETS) juliaPresetSelect.add(new Option(j.label, j.id));
   loadSavedViews(); renderSavedViews();
@@ -2110,6 +2536,15 @@ async function init(): Promise<void> {
   viewportHeight = Math.max(1, Math.floor(rect.height));
   resetViewForPreset(state.preset, true);
   applyHashToState();
+  if (state.layers && state.layers.length > 0) {
+    layerStack = state.layers.map((l) => ({ ...l }));
+    compositorEnabled = true;
+  } else {
+    layerStack = createDefaultColorLayers(state.outcolorMode, state.interiorMode ?? "flat", Boolean(state.reliefShading));
+    compositorEnabled = false;
+  }
+  syncLayerStackToState();
+  renderCompositorUi();
   formulaInput.value = formulaForPreset(state.preset, state.formula);
   presetSelect.value = state.preset; customSeedControls.hidden = state.preset !== "custom"; juliaGroup.hidden = state.preset !== "julia";
   seedSelect.value = state.customSeedMode; customZ0Group.hidden = state.customSeedMode !== "custom";

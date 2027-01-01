@@ -179,4 +179,67 @@ try {
     assert.deepEqual([...got.iter], [...exactDeep(regView, 12, 10)], `exact decimal match for ${regView.preset} @ ${regView.centerRe}`);
   }
   console.log('PASS extra checks: all 10 new features verified');
+
+  // --- Differentiating features tests ---
+  // 1. Round-trip PNG recipe embedding & extraction
+  const recipeMod = await v.ssrLoadModule('/src/png-recipe.ts');
+  const minimalPng = new Uint8Array([
+    137, 80, 78, 71, 13, 10, 26, 10, // signature
+    0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0, 144, 119, 83, 222, // IHDR 1x1
+    0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130, // IEND
+  ]);
+  const savedSample = {
+    version: 1, preset: 'mandelbrot', formula: 'z^2+c', customSeedMode: 'auto',
+    customZ0Re: 0, customZ0Im: 0, juliaRe: -0.745, juliaIm: 0.186,
+    maxIter: 128, bailoutRadius: 4, outcolorMode: 'smooth', flipIm: false,
+    palette: 'cobalt', colorPhase: 0.25, view: { centerRe: -0.5, centerIm: 0, scale: 0.01 },
+  };
+  const embedded = recipeMod.embedRecipeInPngBytes(minimalPng, recipeMod.makeSavedViewRecipe(savedSample));
+  assert.ok(embedded.length > minimalPng.length, 'PNG tEXt chunk added');
+  const extracted = recipeMod.extractRecipeFromPngBytes(embedded);
+  assert.deepEqual(extracted?.savedView, savedSample, 'PNG savedView recipe round-trips cleanly');
+  const deepSample = { version: 1, deepView: { preset: 'mandelbrot', centerRe: '-0.75', centerIm: '0.1', scale: '1e-40', maxIter: 256, digits: 80 } };
+  const deepExtracted = recipeMod.extractRecipeFromPngBytes(recipeMod.embedRecipeInPngBytes(minimalPng, deepSample));
+  assert.deepEqual(deepExtracted?.deepView, deepSample.deepView, 'PNG deepView recipe round-trips cleanly');
+  assert.equal(recipeMod.extractRecipeFromPngBytes(minimalPng), null, 'plain PNG returns null recipe');
+
+  // 2. Dual-orbit Butterfly Effect, Critical-Point Finder, Cycle Period Finder
+  const dyn = await v.ssrLoadModule('/src/dynamics-tools.ts');
+  const dual = dyn.computeDualOrbit('mandelbrot', { re: 0, im: 0 }, { re: -0.75, im: 0.01 }, 1e-6, 64, 4, null);
+  assert.ok(dual.primary.points.length > 2 && dual.perturbed.points.length > 2, 'dual orbit returns trajectories');
+  assert.ok(dual.separations.length > 1, 'dual orbit tracks separation history');
+  assert.ok(dual.lyapunovEstimate === null || Number.isFinite(dual.lyapunovEstimate), 'lyapunov estimate is finite or null');
+  const crits = dyn.findCriticalPoints(f.compileFormula('z^2+c'));
+  assert.ok(crits.some(pt => Math.hypot(pt.re, pt.im) < 1e-4), 'finds critical point z=0 for z^2+c');
+  const p2 = dyn.detectCyclePeriod('mandelbrot', { re: 0, im: 0 }, { re: -1.0, im: 0.0 }, 200, 4, null);
+  assert.equal(p2, 2, 'detects period-2 bulb at c = -1');
+
+  // 3. Layer-based coloring compositor
+  const layers = r.createDefaultColorLayers('smooth', 'lyapunov', true);
+  assert.ok(layers.length >= 3, 'creates default compositor stack');
+  assert.equal(gpu.supportsGpu({ ...base, layers }), false, 'GPU skipped when compositor layers enabled');
+  const layerField = r.renderEscapeField(32, 24, { ...base, layers }, null, true);
+  const compImg = r.colorizeEscapeField(layerField, 'cobalt', 'smooth', 0, 'lyapunov', false, layers);
+  assert.equal(compImg.data.length, 32 * 24 * 4);
+  assert.ok(compImg.data.every(Number.isFinite), 'compositor output finite RGBA');
+
+  // 4. Buddhabrot / Nebulabrot density accumulation
+  const bb = await v.ssrLoadModule('/src/buddhabrot.ts');
+  const hist = bb.createBuddhabrotHistogram(48, 36);
+  const bbOpts = { preset: 'mandelbrot', mode: 'nebulabrot', width: 48, height: 36, samples: 4000, maxIterR: 80, maxIterG: 40, maxIterB: 20, exposure: 1.5, gamma: 0.5 };
+  bb.accumulateBuddhabrotBatch(hist, bbOpts, 4000);
+  assert.ok(hist.hits > 0, 'buddhabrot records escaping trajectory hits');
+  const bbImg = bb.renderBuddhabrotImageData(hist, bbOpts);
+  assert.equal(bbImg.data.length, 48 * 36 * 4);
+  assert.ok(bbImg.data.some((val, idx) => idx % 4 !== 3 && val > 0), 'buddhabrot renders lit density pixels');
+
+  // 5. Keyframe animation timeline log-scale interpolation
+  const tl = await v.ssrLoadModule('/src/timeline.ts');
+  const kf0 = { id: 'a', label: 'A', centerRe: 0, centerIm: 0, scale: 1, colorPhase: 0, juliaRe: 0, juliaIm: 0, paramP: 0.5, paramA: 1, paramB: 0, easing: 'linear' };
+  const kf1 = { id: 'b', label: 'B', centerRe: 2, centerIm: -4, scale: 0.01, colorPhase: 1, juliaRe: 1, juliaIm: -1, paramP: -0.5, paramA: 2, paramB: 1, easing: 'linear' };
+  const mid = tl.sampleTimeline([kf0, kf1], 0.5);
+  assert.ok(Math.abs(mid.scale - 0.1) < 1e-6, 'timeline interpolates zoom scale in log-space');
+  assert.ok(Math.abs(mid.centerRe - 1) < 1e-6 && Math.abs(mid.centerIm - -2) < 1e-6, 'timeline interpolates center linearly');
+
+  console.log('PASS differentiating features: PNG recipes, dual-orbit, critical points, period finder, compositor, buddhabrot, timeline');
 } finally {await v.close()}

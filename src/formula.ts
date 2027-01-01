@@ -27,6 +27,14 @@ type ExprNode =
 export interface CompiledFormula {
   source: string;
   eval(zRe: number, zIm: number, cRe: number, cIm: number, params?: FormulaParams): [number, number];
+  evalInto(
+    zRe: number,
+    zIm: number,
+    cRe: number,
+    cIm: number,
+    out: Float64Array | [number, number],
+    params?: FormulaParams,
+  ): void;
   evalWithDerivatives(
     zRe: number,
     zIm: number,
@@ -658,10 +666,409 @@ function evalNodeDeriv(
   }
 }
 
+// Flat register bytecode VM (zero eval/Function, zero heap allocation per call)
+const enum Op {
+  NEG = 1,
+  ADD = 2,
+  SUB = 3,
+  MUL = 4,
+  DIV = 5,
+  POW = 6,
+  POW2 = 7,
+  POW3 = 8,
+  POW4 = 9,
+  SIN = 10,
+  COS = 11,
+  TAN = 12,
+  SINH = 13,
+  COSH = 14,
+  TANH = 15,
+  EXP = 16,
+  LN = 17,
+  LOG10 = 18,
+  SQRT = 19,
+  ARG = 20,
+  ABS = 21,
+  CONJ = 22,
+  RE = 23,
+  IM = 24,
+}
+
+const REG_Z = 0;
+const REG_C = 1;
+const REG_A = 2;
+const REG_B = 3;
+const REG_P = 4;
+const LN10 = Math.log(10);
+const INV_LN10 = 1 / LN10;
+
+interface BytecodeProgram {
+  ops: Int32Array; // stride 4: [op, dst, arg1, arg2]
+  regRe: Float64Array;
+  regIm: Float64Array;
+  resultReg: number;
+}
+
+function foldConstants(node: ExprNode): ExprNode {
+  if (node.kind === "const" || node.kind === "var") return node;
+  if (node.kind === "neg") {
+    const inner = foldConstants(node.inner);
+    if (inner.kind === "const") return { kind: "const", re: -inner.re, im: -inner.im };
+    return { kind: "neg", inner };
+  }
+  if (node.kind === "bin") {
+    const left = foldConstants(node.left);
+    const right = foldConstants(node.right);
+    if (left.kind === "const" && right.kind === "const") {
+      const [re, im] = evalNode({ kind: "bin", op: node.op, left, right }, 0, 0, 0, 0, DEFAULT_FORMULA_PARAMS);
+      if (Number.isFinite(re) && Number.isFinite(im)) {
+        return { kind: "const", re, im };
+      }
+    }
+    return { kind: "bin", op: node.op, left, right };
+  }
+  const args = node.args.map(foldConstants);
+  if (args.every((a) => a.kind === "const")) {
+    const [re, im] = evalNode({ kind: "call", name: node.name, args }, 0, 0, 0, 0, DEFAULT_FORMULA_PARAMS);
+    if (Number.isFinite(re) && Number.isFinite(im)) {
+      return { kind: "const", re, im };
+    }
+  }
+  return { kind: "call", name: node.name, args };
+}
+
+function compileBytecode(ast: ExprNode): BytecodeProgram {
+  const folded = foldConstants(ast);
+  const opsList: number[] = [];
+  const initRe: number[] = [0, 0, DEFAULT_FORMULA_PARAMS.a, DEFAULT_FORMULA_PARAMS.b, DEFAULT_FORMULA_PARAMS.p];
+  const initIm: number[] = [0, 0, 0, 0, 0];
+
+  const allocConst = (re: number, im: number): number => {
+    for (let i = 5; i < initRe.length; i++) {
+      if (Object.is(initRe[i], re) && Object.is(initIm[i], im)) return i;
+    }
+    const idx = initRe.length;
+    initRe.push(re);
+    initIm.push(im);
+    return idx;
+  };
+
+  const allocTemp = (): number => {
+    const idx = initRe.length;
+    initRe.push(0);
+    initIm.push(0);
+    return idx;
+  };
+
+  const emit = (op: Op, arg1: number, arg2 = 0): number => {
+    const dst = allocTemp();
+    opsList.push(op, dst, arg1, arg2);
+    return dst;
+  };
+
+  const compileNode = (node: ExprNode): number => {
+    if (node.kind === "const") return allocConst(node.re, node.im);
+    if (node.kind === "var") {
+      if (node.name === "z") return REG_Z;
+      if (node.name === "c") return REG_C;
+      if (node.name === "a") return REG_A;
+      if (node.name === "b") return REG_B;
+      return REG_P;
+    }
+    if (node.kind === "neg") {
+      return emit(Op.NEG, compileNode(node.inner));
+    }
+    if (node.kind === "bin") {
+      const l = compileNode(node.left);
+      if (node.op === "^" && node.right.kind === "const" && node.right.im === 0) {
+        const exp = node.right.re;
+        if (exp === 0) return allocConst(1, 0);
+        if (exp === 1) return l;
+        if (exp === 2) return emit(Op.POW2, l);
+        if (exp === 3) return emit(Op.POW3, l);
+        if (exp === 4) return emit(Op.POW4, l);
+      }
+      const r = compileNode(node.right);
+      switch (node.op) {
+        case "+": return emit(Op.ADD, l, r);
+        case "-": return emit(Op.SUB, l, r);
+        case "*": return emit(Op.MUL, l, r);
+        case "/": return emit(Op.DIV, l, r);
+        case "^": return emit(Op.POW, l, r);
+      }
+    }
+    if (node.name === "pow") {
+      const l = compileNode(node.args[0]);
+      if (node.args[1].kind === "const" && node.args[1].im === 0) {
+        const exp = node.args[1].re;
+        if (exp === 0) return allocConst(1, 0);
+        if (exp === 1) return l;
+        if (exp === 2) return emit(Op.POW2, l);
+        if (exp === 3) return emit(Op.POW3, l);
+        if (exp === 4) return emit(Op.POW4, l);
+      }
+      const r = compileNode(node.args[1]);
+      return emit(Op.POW, l, r);
+    }
+    const a = compileNode(node.args[0]);
+    switch (node.name) {
+      case "sin": return emit(Op.SIN, a);
+      case "cos": return emit(Op.COS, a);
+      case "tan": return emit(Op.TAN, a);
+      case "sinh": return emit(Op.SINH, a);
+      case "cosh": return emit(Op.COSH, a);
+      case "tanh": return emit(Op.TANH, a);
+      case "exp": return emit(Op.EXP, a);
+      case "ln":
+      case "log": return emit(Op.LN, a);
+      case "log10": return emit(Op.LOG10, a);
+      case "sqrt": return emit(Op.SQRT, a);
+      case "arg": return emit(Op.ARG, a);
+      case "abs": return emit(Op.ABS, a);
+      case "conj": return emit(Op.CONJ, a);
+      case "re": return emit(Op.RE, a);
+      case "im": return emit(Op.IM, a);
+      default: return allocConst(NaN, NaN);
+    }
+  };
+
+  const resultReg = compileNode(folded);
+  return {
+    ops: new Int32Array(opsList),
+    regRe: new Float64Array(initRe),
+    regIm: new Float64Array(initIm),
+    resultReg,
+  };
+}
+
+function execBytecode(
+  prog: BytecodeProgram,
+  zRe: number,
+  zIm: number,
+  cRe: number,
+  cIm: number,
+  params: FormulaParams,
+): void {
+  const { ops, regRe, regIm } = prog;
+  regRe[REG_Z] = zRe;
+  regIm[REG_Z] = zIm;
+  regRe[REG_C] = cRe;
+  regIm[REG_C] = cIm;
+  regRe[REG_A] = params.a;
+  regRe[REG_B] = params.b;
+  regRe[REG_P] = params.p;
+
+  const len = ops.length;
+  for (let pc = 0; pc < len; pc += 4) {
+    const op = ops[pc];
+    const dst = ops[pc + 1];
+    const a = ops[pc + 2];
+    const ar = regRe[a];
+    const ai = regIm[a];
+    switch (op) {
+      case Op.ADD: {
+        const b = ops[pc + 3];
+        regRe[dst] = ar + regRe[b];
+        regIm[dst] = ai + regIm[b];
+        break;
+      }
+      case Op.SUB: {
+        const b = ops[pc + 3];
+        regRe[dst] = ar - regRe[b];
+        regIm[dst] = ai - regIm[b];
+        break;
+      }
+      case Op.MUL: {
+        const b = ops[pc + 3];
+        const br = regRe[b];
+        const bi = regIm[b];
+        regRe[dst] = ar * br - ai * bi;
+        regIm[dst] = ar * bi + ai * br;
+        break;
+      }
+      case Op.DIV: {
+        const b = ops[pc + 3];
+        const br = regRe[b];
+        const bi = regIm[b];
+        const denom = br * br + bi * bi;
+        if (denom === 0) {
+          regRe[dst] = NaN;
+          regIm[dst] = NaN;
+        } else {
+          const inv = 1 / denom;
+          regRe[dst] = (ar * br + ai * bi) * inv;
+          regIm[dst] = (ai * br - ar * bi) * inv;
+        }
+        break;
+      }
+      case Op.POW2:
+        regRe[dst] = ar * ar - ai * ai;
+        regIm[dst] = 2 * ar * ai;
+        break;
+      case Op.POW3: {
+        const r2 = ar * ar;
+        const i2 = ai * ai;
+        regRe[dst] = ar * (r2 - 3 * i2);
+        regIm[dst] = ai * (3 * r2 - i2);
+        break;
+      }
+      case Op.POW4: {
+        const x2 = ar * ar - ai * ai;
+        const y2 = 2 * ar * ai;
+        regRe[dst] = x2 * x2 - y2 * y2;
+        regIm[dst] = 2 * x2 * y2;
+        break;
+      }
+      case Op.NEG:
+        regRe[dst] = -ar;
+        regIm[dst] = -ai;
+        break;
+      case Op.POW: {
+        const b = ops[pc + 3];
+        const br = regRe[b];
+        const bi = regIm[b];
+        if (bi === 0) {
+          if (br === 2) {
+            regRe[dst] = ar * ar - ai * ai;
+            regIm[dst] = 2 * ar * ai;
+            break;
+          }
+          if (br === 3) {
+            const r2 = ar * ar;
+            const i2 = ai * ai;
+            regRe[dst] = ar * (r2 - 3 * i2);
+            regIm[dst] = ai * (3 * r2 - i2);
+            break;
+          }
+          if (br === 4) {
+            const x2 = ar * ar - ai * ai;
+            const y2 = 2 * ar * ai;
+            regRe[dst] = x2 * x2 - y2 * y2;
+            regIm[dst] = 2 * x2 * y2;
+            break;
+          }
+          if (br === 0) { regRe[dst] = 1; regIm[dst] = 0; break; }
+          if (br === 1) { regRe[dst] = ar; regIm[dst] = ai; break; }
+        }
+        const magSq = ar * ar + ai * ai;
+        if (magSq === 0) {
+          if (br > 0 && bi === 0) { regRe[dst] = 0; regIm[dst] = 0; }
+          else { regRe[dst] = NaN; regIm[dst] = NaN; }
+        } else {
+          const lnR = 0.5 * Math.log(magSq);
+          const theta = Math.atan2(ai, ar);
+          const expRe = br * lnR - bi * theta;
+          const expIm = br * theta + bi * lnR;
+          const s = Math.exp(expRe);
+          regRe[dst] = s * Math.cos(expIm);
+          regIm[dst] = s * Math.sin(expIm);
+        }
+        break;
+      }
+      case Op.SIN:
+        regRe[dst] = Math.sin(ar) * Math.cosh(ai);
+        regIm[dst] = Math.cos(ar) * Math.sinh(ai);
+        break;
+      case Op.COS:
+        regRe[dst] = Math.cos(ar) * Math.cosh(ai);
+        regIm[dst] = -Math.sin(ar) * Math.sinh(ai);
+        break;
+      case Op.TAN: {
+        const sa = Math.sin(ar);
+        const ca = Math.cos(ar);
+        const sh = Math.sinh(ai);
+        const ch = Math.cosh(ai);
+        const sr = sa * ch;
+        const si = ca * sh;
+        const cr = ca * ch;
+        const ci = -sa * sh;
+        const denom = cr * cr + ci * ci;
+        if (denom === 0) { regRe[dst] = NaN; regIm[dst] = NaN; }
+        else {
+          const inv = 1 / denom;
+          regRe[dst] = (sr * cr + si * ci) * inv;
+          regIm[dst] = (si * cr - sr * ci) * inv;
+        }
+        break;
+      }
+      case Op.SINH:
+        regRe[dst] = Math.sinh(ar) * Math.cos(ai);
+        regIm[dst] = Math.cosh(ar) * Math.sin(ai);
+        break;
+      case Op.COSH:
+        regRe[dst] = Math.cosh(ar) * Math.cos(ai);
+        regIm[dst] = Math.sinh(ar) * Math.sin(ai);
+        break;
+      case Op.TANH: {
+        const denom = Math.cosh(2 * ar) + Math.cos(2 * ai);
+        if (denom === 0) { regRe[dst] = NaN; regIm[dst] = NaN; }
+        else {
+          const inv = 1 / denom;
+          regRe[dst] = Math.sinh(2 * ar) * inv;
+          regIm[dst] = Math.sin(2 * ai) * inv;
+        }
+        break;
+      }
+      case Op.EXP: {
+        const ea = Math.exp(ar);
+        regRe[dst] = ea * Math.cos(ai);
+        regIm[dst] = ea * Math.sin(ai);
+        break;
+      }
+      case Op.LN: {
+        const magSq = ar * ar + ai * ai;
+        if (magSq === 0) { regRe[dst] = NaN; regIm[dst] = NaN; }
+        else {
+          regRe[dst] = 0.5 * Math.log(magSq);
+          regIm[dst] = Math.atan2(ai, ar);
+        }
+        break;
+      }
+      case Op.LOG10: {
+        const magSq = ar * ar + ai * ai;
+        if (magSq === 0) { regRe[dst] = NaN; regIm[dst] = NaN; }
+        else {
+          regRe[dst] = 0.5 * Math.log(magSq) * INV_LN10;
+          regIm[dst] = Math.atan2(ai, ar) * INV_LN10;
+        }
+        break;
+      }
+      case Op.SQRT: {
+        const r = Math.hypot(ar, ai);
+        regRe[dst] = Math.sqrt((r + ar) * 0.5);
+        regIm[dst] = (ai < 0 ? -1 : 1) * Math.sqrt(Math.max(0, (r - ar) * 0.5));
+        break;
+      }
+      case Op.ARG:
+        regRe[dst] = Math.atan2(ai, ar);
+        regIm[dst] = 0;
+        break;
+      case Op.ABS:
+        regRe[dst] = Math.hypot(ar, ai);
+        regIm[dst] = 0;
+        break;
+      case Op.CONJ:
+        regRe[dst] = ar;
+        regIm[dst] = -ai;
+        break;
+      case Op.RE:
+        regRe[dst] = ar;
+        regIm[dst] = 0;
+        break;
+      case Op.IM:
+        regRe[dst] = ai;
+        regIm[dst] = 0;
+        break;
+    }
+  }
+}
+
 export function compileFormula(source: string): CompiledFormula {
   const trimmed = source.trim();
   const tokens = tokenize(trimmed);
   const ast = new Parser(tokens).parse();
+  const prog = compileBytecode(ast);
+  const { resultReg, regRe, regIm } = prog;
   return {
     source: trimmed,
     eval(
@@ -671,7 +1078,20 @@ export function compileFormula(source: string): CompiledFormula {
       cIm: number,
       params: FormulaParams = DEFAULT_FORMULA_PARAMS,
     ): [number, number] {
-      return evalNode(ast, zRe, zIm, cRe, cIm, params);
+      execBytecode(prog, zRe, zIm, cRe, cIm, params);
+      return [regRe[resultReg], regIm[resultReg]];
+    },
+    evalInto(
+      zRe: number,
+      zIm: number,
+      cRe: number,
+      cIm: number,
+      out: Float64Array | [number, number],
+      params: FormulaParams = DEFAULT_FORMULA_PARAMS,
+    ): void {
+      execBytecode(prog, zRe, zIm, cRe, cIm, params);
+      out[0] = regRe[resultReg];
+      out[1] = regIm[resultReg];
     },
     evalWithDerivatives(
       zRe: number,

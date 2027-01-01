@@ -8,9 +8,9 @@ use num_traits::{Signed, ToPrimitive, Zero};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, str::FromStr, sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}}};
 
-const MAX_DIGITS: u32 = 4096;
+const MAX_DIGITS: u32 = 16_384;
 const GUARD_DIGITS: u32 = 20;
-const MAX_PIXELS: usize = 480 * 320;
+const MAX_PIXELS: usize = 3840 * 2560;
 const MAX_CONCURRENT: usize = 2;
 
 #[derive(Deserialize)]

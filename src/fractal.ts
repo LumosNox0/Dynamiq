@@ -3,10 +3,13 @@ import { buildPaletteLut, getPalette } from "./palettes";
 import {
   PRESET_META,
   type Bookmark,
+  type ColorLayer,
+  type ColorLayerBlend,
   type ComplexPoint,
   type CustomSeedMode,
   type InteriorMode,
   type OrbitResult,
+  type OutcolorMode,
   type RenderParams,
   type ViewState,
 } from "./types";
@@ -219,25 +222,42 @@ export function renderEscapeField(
   const formulaParams = getFormulaParams(params);
   const phoenixP = formulaParams.p;
   const interiorMode: InteriorMode = params.interiorMode ?? "flat";
-  const wantInterior = interiorMode !== "flat";
+  const enabledLayers = params.layers?.filter((l) => l.enabled) ?? [];
+  const hasLayers = enabledLayers.length > 0;
+  const needLyap =
+    interiorMode === "lyapunov" || enabledLayers.some((l) => l.mode === "interior-lyapunov");
+  const needCurv =
+    interiorMode === "curvature" || enabledLayers.some((l) => l.mode === "interior-curvature");
+  const needStripe =
+    interiorMode === "stripe" || enabledLayers.some((l) => l.mode === "interior-stripe");
+  const wantInterior = needLyap || needCurv || needStripe;
   const wantRoot = params.preset === "newton";
-  const wantDomain = params.outcolorMode === "domain";
+  const wantDomain =
+    params.outcolorMode === "domain" || enabledLayers.some((l) => l.mode === "domain");
   const rootBuf = wantRoot ? new Uint8Array(total) : undefined;
-  const lyapunovBuf = interiorMode === "lyapunov" ? new Float32Array(total) : undefined;
-  const curvatureBuf = interiorMode === "curvature" ? new Float32Array(total) : undefined;
-  const stripeBuf = interiorMode === "stripe" ? new Float32Array(total) : undefined;
+  const lyapunovBuf = needLyap ? new Float32Array(total) : undefined;
+  const curvatureBuf = needCurv ? new Float32Array(total) : undefined;
+  const stripeBuf = needStripe ? new Float32Array(total) : undefined;
   const domainPhaseBuf = wantDomain ? new Float32Array(total) : undefined;
   const domainMagBuf = wantDomain ? new Float32Array(total) : undefined;
   const isTrapMode =
     params.outcolorMode === "trap-min" ||
     params.outcolorMode === "trap-max" ||
-    params.outcolorMode === "trap-mean";
+    params.outcolorMode === "trap-mean" ||
+    enabledLayers.some((l) => l.mode === "trap-min" || l.mode === "trap-max" || l.mode === "trap-mean");
+  const wantDist =
+    params.outcolorMode === "distance" ||
+    Boolean(params.reliefShading) ||
+    enabledLayers.some((l) => l.mode === "distance" || l.mode === "relief");
+  const wantTrackMag = isTrapMode || wantInterior;
+  const evalScratch = new Float64Array(2);
   const useSolidGuess =
     enableSolidGuess &&
     params.preset !== "custom" &&
     !isTrapMode &&
     !wantInterior &&
     !wantDomain &&
+    !hasLayers &&
     params.outcolorMode !== "root-basin";
   const computed = useSolidGuess ? new Uint8Array(total) : null;
 
@@ -297,11 +317,14 @@ export function renderEscapeField(
         domainPhaseBuf[idx] = 0;
         domainMagBuf[idx] = 0;
       }
-      iterBuf[idx] = 1;
-      muBuf[idx] = 1;
-      if (rootBuf) rootBuf[idx] = 255;
-      if (computed) computed[idx] = 1;
-      return 1;
+      // If domain is purely the primary outcoloring mode (no escape layers), return early
+      if (params.outcolorMode === "domain" && !hasLayers) {
+        iterBuf[idx] = 1;
+        muBuf[idx] = 1;
+        if (rootBuf) rootBuf[idx] = 255;
+        if (computed) computed[idx] = 1;
+        return 1;
+      }
     }
 
     let zr: number;
@@ -322,6 +345,22 @@ export function renderEscapeField(
     }
     const cr = isJulia ? juliaRe : planeRe;
     const ci = isJulia ? juliaIm : planeIm;
+
+    // Analytical Mandelbrot main cardioid & period-2 bulb early-out (exact mathematical interior)
+    if (preset === "mandelbrot" && !wantTrackMag && !wantDomain) {
+      const xm = cr - 0.25;
+      const ci2 = ci * ci;
+      const q = xm * xm + ci2;
+      if (q * (q + xm) <= 0.25 * ci2 || (cr + 1) * (cr + 1) + ci2 <= 0.0625) {
+        iterBuf[idx] = maxIter;
+        muBuf[idx] = maxIter;
+        angleBuf[idx] = 0;
+        distBuf[idx] = 0;
+        signBuf[idx] = 0;
+        if (computed) computed[idx] = 1;
+        return maxIter;
+      }
+    }
 
     let iter = 0;
     let magSq = zr * zr + zi * zi;
@@ -349,6 +388,7 @@ export function renderEscapeField(
     let converged = false;
 
     const trackMag = () => {
+      if (!wantTrackMag) return;
       const m = Math.sqrt(magSq);
       if (Number.isFinite(m)) {
         if (m < minMag) minMag = m;
@@ -385,192 +425,295 @@ export function renderEscapeField(
       }
     };
 
+    const fastPath = !wantTrackMag && !wantDist;
+
     if (preset === "mandelbrot" || preset === "julia") {
-      while (iter < maxIter && magSq <= bailoutSq) {
-        const oldR = zr;
-        const oldI = zi;
-        const oldDR = derivR;
-        const oldDI = derivI;
-        const nextRe = zr * zr - zi * zi + cr;
-        zi = 2 * zr * zi + ci;
-        zr = nextRe;
-        // d' = 2z*d (+ 1 for Mandelbrot-like where c varies)
-        derivR = 2 * oldR * oldDR - 2 * oldI * oldDI + (isJulia ? 0 : 1);
-        derivI = 2 * oldR * oldDI + 2 * oldI * oldDR;
-        magSq = zr * zr + zi * zi;
-        trackMag();
-        iter++;
+      if (fastPath) {
+        let r2 = zr * zr;
+        let i2 = zi * zi;
+        let perR = zr;
+        let perI = zi;
+        let checkPeriod = 1;
+        let periodSteps = 0;
+        while (iter < maxIter && r2 + i2 <= bailoutSq) {
+          zi = 2 * zr * zi + ci;
+          zr = r2 - i2 + cr;
+          r2 = zr * zr;
+          i2 = zi * zi;
+          iter++;
+          // Brent's periodicity detection catches attracting cycles inside bulbs
+          const dr = zr - perR;
+          const di = zi - perI;
+          if (dr * dr + di * di <= 1e-28) {
+            iter = maxIter;
+            break;
+          }
+          if (++periodSteps === checkPeriod) {
+            perR = zr;
+            perI = zi;
+            periodSteps = 0;
+            checkPeriod <<= 1;
+          }
+        }
+        magSq = r2 + i2;
+      } else {
+        const dAdd = isJulia ? 0 : 1;
+        while (iter < maxIter && magSq <= bailoutSq) {
+          const oldR = zr;
+          const oldI = zi;
+          const r2 = oldR * oldR;
+          const i2 = oldI * oldI;
+          zr = r2 - i2 + cr;
+          zi = 2 * oldR * oldI + ci;
+          if (wantDist) {
+            const oldDR = derivR;
+            const oldDI = derivI;
+            derivR = 2 * (oldR * oldDR - oldI * oldDI) + dAdd;
+            derivI = 2 * (oldR * oldDI + oldI * oldDR);
+          }
+          magSq = zr * zr + zi * zi;
+          if (wantTrackMag) trackMag();
+          iter++;
+        }
       }
     } else if (preset === "burning_ship") {
-      while (iter < maxIter && magSq <= bailoutSq) {
-        const ax = zr < 0 ? -zr : zr;
-        const ay = zi < 0 ? -zi : zi;
-        const oldDR = derivR;
-        const oldDI = derivI;
-        zr = ax * ax - ay * ay + cr;
-        zi = 2 * ax * ay + ci;
-        // Approximate holomorphic derivative f' ≈ 2w with w = |Re z| + i|Im z|
-        derivR = 2 * ax * oldDR - 2 * ay * oldDI + 1;
-        derivI = 2 * ax * oldDI + 2 * ay * oldDR;
-        magSq = zr * zr + zi * zi;
-        trackMag();
-        iter++;
+      if (fastPath) {
+        let r2 = zr * zr;
+        let i2 = zi * zi;
+        while (iter < maxIter && r2 + i2 <= bailoutSq) {
+          const ax = zr < 0 ? -zr : zr;
+          const ay = zi < 0 ? -zi : zi;
+          zr = r2 - i2 + cr;
+          zi = 2 * ax * ay + ci;
+          r2 = zr * zr;
+          i2 = zi * zi;
+          iter++;
+        }
+        magSq = r2 + i2;
+      } else {
+        while (iter < maxIter && magSq <= bailoutSq) {
+          const ax = zr < 0 ? -zr : zr;
+          const ay = zi < 0 ? -zi : zi;
+          zr = ax * ax - ay * ay + cr;
+          zi = 2 * ax * ay + ci;
+          if (wantDist) {
+            const oldDR = derivR;
+            const oldDI = derivI;
+            // Approximate holomorphic derivative f' ≈ 2w with w = |Re z| + i|Im z|
+            derivR = 2 * (ax * oldDR - ay * oldDI) + 1;
+            derivI = 2 * (ax * oldDI + ay * oldDR);
+          }
+          magSq = zr * zr + zi * zi;
+          if (wantTrackMag) trackMag();
+          iter++;
+        }
       }
     } else if (preset === "tricorn") {
-      while (iter < maxIter && magSq <= bailoutSq) {
-        const oldR = zr;
-        const oldI = zi;
-        const oldDR = derivR;
-        const oldDI = derivI;
-        const nextRe = zr * zr - zi * zi + cr;
-        zi = -2 * zr * zi + ci;
-        zr = nextRe;
-        // d' = 2*conj(z)*conj(d) + 1 (anti-holomorphic chain rule)
-        derivR = 2 * (oldR * oldDR - oldI * oldDI) + 1;
-        derivI = -2 * (oldR * oldDI + oldI * oldDR);
-        magSq = zr * zr + zi * zi;
-        trackMag();
-        iter++;
+      if (fastPath) {
+        let r2 = zr * zr;
+        let i2 = zi * zi;
+        while (iter < maxIter && r2 + i2 <= bailoutSq) {
+          zi = -2 * zr * zi + ci;
+          zr = r2 - i2 + cr;
+          r2 = zr * zr;
+          i2 = zi * zi;
+          iter++;
+        }
+        magSq = r2 + i2;
+      } else {
+        while (iter < maxIter && magSq <= bailoutSq) {
+          const oldR = zr;
+          const oldI = zi;
+          zr = oldR * oldR - oldI * oldI + cr;
+          zi = -2 * oldR * oldI + ci;
+          if (wantDist) {
+            const oldDR = derivR;
+            const oldDI = derivI;
+            // d' = 2*conj(z)*conj(d) + 1 (anti-holomorphic chain rule)
+            derivR = 2 * (oldR * oldDR - oldI * oldDI) + 1;
+            derivI = -2 * (oldR * oldDI + oldI * oldDR);
+          }
+          magSq = zr * zr + zi * zi;
+          if (wantTrackMag) trackMag();
+          iter++;
+        }
       }
     } else if (preset === "multibrot3") {
-      while (iter < maxIter && magSq <= bailoutSq) {
-        const oldR = zr;
-        const oldI = zi;
-        const oldDR = derivR;
-        const oldDI = derivI;
-        const r2 = zr * zr;
-        const i2 = zi * zi;
-        const nextRe = zr * (r2 - 3 * i2) + cr;
-        zi = zi * (3 * r2 - i2) + ci;
-        zr = nextRe;
-        // f' = 3z^2
-        const z2r = r2 - i2;
-        const z2i = 2 * oldR * oldI;
-        derivR = 3 * (z2r * oldDR - z2i * oldDI) + 1;
-        derivI = 3 * (z2r * oldDI + z2i * oldDR);
-        magSq = zr * zr + zi * zi;
-        trackMag();
-        iter++;
+      if (fastPath) {
+        let r2 = zr * zr;
+        let i2 = zi * zi;
+        while (iter < maxIter && r2 + i2 <= bailoutSq) {
+          const nextRe = zr * (r2 - 3 * i2) + cr;
+          zi = zi * (3 * r2 - i2) + ci;
+          zr = nextRe;
+          r2 = zr * zr;
+          i2 = zi * zi;
+          iter++;
+        }
+        magSq = r2 + i2;
+      } else {
+        while (iter < maxIter && magSq <= bailoutSq) {
+          const oldR = zr;
+          const oldI = zi;
+          const r2 = oldR * oldR;
+          const i2 = oldI * oldI;
+          zr = oldR * (r2 - 3 * i2) + cr;
+          zi = oldI * (3 * r2 - i2) + ci;
+          if (wantDist) {
+            const oldDR = derivR;
+            const oldDI = derivI;
+            const z2r = r2 - i2;
+            const z2i = 2 * oldR * oldI;
+            derivR = 3 * (z2r * oldDR - z2i * oldDI) + 1;
+            derivI = 3 * (z2r * oldDI + z2i * oldDR);
+          }
+          magSq = zr * zr + zi * zi;
+          if (wantTrackMag) trackMag();
+          iter++;
+        }
       }
     } else if (preset === "celtic") {
+      if (fastPath) {
+        let r2 = zr * zr;
+        let i2 = zi * zi;
+        while (iter < maxIter && r2 + i2 <= bailoutSq) {
+          const diff = r2 - i2;
+          zi = 2 * zr * zi + ci;
+          zr = (diff < 0 ? -diff : diff) + cr;
+          r2 = zr * zr;
+          i2 = zi * zi;
+          iter++;
+        }
+        magSq = r2 + i2;
+      } else {
+        while (iter < maxIter && magSq <= bailoutSq) {
+          const oldR = zr;
+          const oldI = zi;
+          const diff = oldR * oldR - oldI * oldI;
+          zr = (diff < 0 ? -diff : diff) + cr;
+          zi = 2 * oldR * oldI + ci;
+          if (wantDist) {
+            const oldDR = derivR;
+            const oldDI = derivI;
+            derivR = 2 * (oldR * oldDR - oldI * oldDI) + 1;
+            derivI = 2 * (oldR * oldDI + oldI * oldDR);
+          }
+          magSq = zr * zr + zi * zi;
+          if (wantTrackMag) trackMag();
+          iter++;
+        }
+      }
+    } else if (preset === "magnet") {
       while (iter < maxIter && magSq <= bailoutSq) {
         const oldR = zr;
         const oldI = zi;
-        const oldDR = derivR;
-        const oldDI = derivI;
-        zr = Math.abs(oldR * oldR - oldI * oldI) + cr;
-        zi = 2 * oldR * oldI + ci;
-        // Approximate derivative for a non-holomorphic map.
-        derivR = 2 * (oldR * oldDR - oldI * oldDI) + 1;
-        derivI = 2 * (oldR * oldDI + oldI * oldDR);
-        magSq = zr * zr + zi * zi;
-        trackMag();
-        iter++;
-      }
-    } else if (preset === "magnet") {
-      while (iter < maxIter && Number.isFinite(magSq) && magSq <= bailoutSq) {
-        const oldR = zr;
-        const oldI = zi;
-        const oldDR = derivR;
-        const oldDI = derivI;
-        const ur = zr * zr - zi * zi + cr;
-        const ui = 2 * zr * zi + ci;
+        const ur = oldR * oldR - oldI * oldI + cr;
+        const ui = 2 * oldR * oldI + ci;
         const vr = ur * ur - ui * ui + cr;
         const vi = 2 * ur * ui + ci;
-        const wr = 2 * zr + cr;
-        const wi = 2 * zi + ci;
+        const wr = 2 * oldR + cr;
+        const wi = 2 * oldI + ci;
         const denom = wr * wr + wi * wi;
         if (denom === 0) break;
-        zr = (vr * wr + vi * wi) / denom;
-        zi = (vi * wr - vr * wi) / denom;
-        // fz = (vz*w - 2v)/w^2, fc = (vc*w - v)/w^2 with vz = 4u*z, wz = 2, vc = 2u+1, wc = 1
-        const vzr = 4 * (ur * oldR - ui * oldI);
-        const vzi = 4 * (ur * oldI + ui * oldR);
-        const vcr = 2 * ur + 1;
-        const vci = 2 * ui;
-        const w2r = wr * wr - wi * wi;
-        const w2i = 2 * wr * wi;
-        const w2Denom = w2r * w2r + w2i * w2i;
-        if (w2Denom === 0) break;
-        const numZr = vzr * wr - vzi * wi - 2 * vr;
-        const numZi = vzr * wi + vzi * wr - 2 * vi;
-        const numCr = vcr * wr - vci * wi - vr;
-        const numCi = vcr * wi + vci * wr - vi;
-        const fzr = (numZr * w2r + numZi * w2i) / w2Denom;
-        const fzi = (numZi * w2r - numZr * w2i) / w2Denom;
-        const fcr = (numCr * w2r + numCi * w2i) / w2Denom;
-        const fci = (numCi * w2r - numCr * w2i) / w2Denom;
-        derivR = fzr * oldDR - fzi * oldDI + fcr;
-        derivI = fzr * oldDI + fzi * oldDR + fci;
+        const invD = 1 / denom;
+        zr = (vr * wr + vi * wi) * invD;
+        zi = (vi * wr - vr * wi) * invD;
+        if (wantDist) {
+          const oldDR = derivR;
+          const oldDI = derivI;
+          const vzr = 4 * (ur * oldR - ui * oldI);
+          const vzi = 4 * (ur * oldI + ui * oldR);
+          const vcr = 2 * ur + 1;
+          const vci = 2 * ui;
+          const w2r = wr * wr - wi * wi;
+          const w2i = 2 * wr * wi;
+          const w2Denom = w2r * w2r + w2i * w2i;
+          if (w2Denom === 0) break;
+          const invW2 = 1 / w2Denom;
+          const numZr = vzr * wr - vzi * wi - 2 * vr;
+          const numZi = vzr * wi + vzi * wr - 2 * vi;
+          const numCr = vcr * wr - vci * wi - vr;
+          const numCi = vcr * wi + vci * wr - vi;
+          const fzr = (numZr * w2r + numZi * w2i) * invW2;
+          const fzi = (numZi * w2r - numZr * w2i) * invW2;
+          const fcr = (numCr * w2r + numCi * w2i) * invW2;
+          const fci = (numCi * w2r - numCr * w2i) * invW2;
+          derivR = fzr * oldDR - fzi * oldDI + fcr;
+          derivI = fzr * oldDI + fzi * oldDR + fci;
+        }
         magSq = zr * zr + zi * zi;
-        trackMag();
+        if (wantTrackMag) trackMag();
         iter++;
       }
     } else if (preset === "phoenix") {
       while (iter < maxIter && magSq <= bailoutSq) {
         const oldR = zr;
         const oldI = zi;
-        const oldDR = derivR;
-        const oldDI = derivI;
-        const oldPrevDR = prevDerivR;
-        const oldPrevDI = prevDerivI;
-        const nextRe = zr * zr - zi * zi + cr + phoenixP * prevR;
-        zi = 2 * zr * zi + ci + phoenixP * prevI;
-        zr = nextRe;
-        // d' = 2z*d + 1 + p*prevD
-        derivR = 2 * oldR * oldDR - 2 * oldI * oldDI + 1 + phoenixP * oldPrevDR;
-        derivI = 2 * oldR * oldDI + 2 * oldI * oldDR + phoenixP * oldPrevDI;
+        zr = oldR * oldR - oldI * oldI + cr + phoenixP * prevR;
+        zi = 2 * oldR * oldI + ci + phoenixP * prevI;
+        if (wantDist) {
+          const oldDR = derivR;
+          const oldDI = derivI;
+          const oldPrevDR = prevDerivR;
+          const oldPrevDI = prevDerivI;
+          derivR = 2 * (oldR * oldDR - oldI * oldDI) + 1 + phoenixP * oldPrevDR;
+          derivI = 2 * (oldR * oldDI + oldI * oldDR) + phoenixP * oldPrevDI;
+          prevDerivR = oldDR;
+          prevDerivI = oldDI;
+        }
         prevR = oldR;
         prevI = oldI;
-        prevDerivR = oldDR;
-        prevDerivI = oldDI;
         magSq = zr * zr + zi * zi;
-        trackMag();
+        if (wantTrackMag) trackMag();
         iter++;
       }
     } else if (preset === "newton") {
-      while (iter < maxIter && Number.isFinite(magSq) && magSq <= bailoutSq) {
+      while (iter < maxIter && magSq <= bailoutSq) {
         const oldR = zr;
         const oldI = zi;
-        const oldDR = derivR;
-        const oldDI = derivI;
-        const z2r = zr * zr - zi * zi;
-        const z2i = 2 * zr * zi;
-        const z3r = z2r * zr - z2i * zi;
-        const z3i = z2r * zi + z2i * zr;
+        const z2r = oldR * oldR - oldI * oldI;
+        const z2i = 2 * oldR * oldI;
+        const z3r = z2r * oldR - z2i * oldI;
+        const z3i = z2r * oldI + z2i * oldR;
         const nr = 2 * z3r + cr;
         const ni = 2 * z3i + ci;
         const dr = 3 * z2r;
         const di = 3 * z2i;
         const denom = dr * dr + di * di;
         if (denom === 0) break;
-        zr = (nr * dr + ni * di) / denom;
-        zi = (ni * dr - nr * di) / denom;
-        // fz = (2/3)(1 - c/z^3), fc = 1/(3z^2)
-        const z3Denom = z3r * z3r + z3i * z3i;
-        let fzr = 0;
-        let fzi = 0;
-        let fcr = 0;
-        let fci = 0;
-        if (z3Denom > 0) {
-          const cOverZ3r = (cr * z3r + ci * z3i) / z3Denom;
-          const cOverZ3i = (ci * z3r - cr * z3i) / z3Denom;
-          fzr = (2 / 3) * (1 - cOverZ3r);
-          fzi = -(2 / 3) * cOverZ3i;
+        const invD = 1 / denom;
+        zr = (nr * dr + ni * di) * invD;
+        zi = (ni * dr - nr * di) * invD;
+        if (wantDist) {
+          const oldDR = derivR;
+          const oldDI = derivI;
+          const z3Denom = z3r * z3r + z3i * z3i;
+          let fzr = 0;
+          let fzi = 0;
+          let fcr = 0;
+          let fci = 0;
+          if (z3Denom > 0) {
+            const invZ3 = 1 / z3Denom;
+            fzr = (2 / 3) * (1 - (cr * z3r + ci * z3i) * invZ3);
+            fzi = -(2 / 3) * ((ci * z3r - cr * z3i) * invZ3);
+          }
+          const z2Denom = z2r * z2r + z2i * z2i;
+          if (z2Denom > 0) {
+            const invZ2 = 1 / (3 * z2Denom);
+            fcr = z2r * invZ2;
+            fci = -z2i * invZ2;
+          }
+          derivR = fzr * oldDR - fzi * oldDI + fcr;
+          derivI = fzr * oldDI + fzi * oldDR + fci;
         }
-        const z2Denom = z2r * z2r + z2i * z2i;
-        if (z2Denom > 0) {
-          fcr = (3 * z2r) / (9 * z2Denom);
-          fci = (-3 * z2i) / (9 * z2Denom);
-        }
-        derivR = fzr * oldDR - fzi * oldDI + fcr;
-        derivI = fzr * oldDI + fzi * oldDR + fci;
         magSq = zr * zr + zi * zi;
-        trackMag();
+        if (wantTrackMag) trackMag();
         iter++;
         // Convergence to a root counts as escape with iteration = steps to converge
-        const fR = zr * zr * zr - 3 * zr * zi * zi - cr;
-        const fI = 3 * zr * zr * zi - zi * zi * zi - ci;
+        const zr2 = zr * zr;
+        const zi2 = zi * zi;
+        const fR = zr * (zr2 - 3 * zi2) - cr;
+        const fI = zi * (3 * zr2 - zi2) - ci;
         const deltaR = zr - oldR;
         const deltaI = zi - oldI;
         if (fR * fR + fI * fI < 1e-12 || deltaR * deltaR + deltaI * deltaI < 1e-14) {
@@ -579,35 +722,37 @@ export function renderEscapeField(
         }
       }
     } else if (isCustom && compiledFormula) {
-      const wantDist = params.outcolorMode === "distance";
-      while (iter < maxIter && Number.isFinite(magSq) && magSq <= bailoutSq) {
-        let nextRe: number;
-        let nextIm: number;
-        if (wantDist) {
+      if (wantDist) {
+        while (iter < maxIter && magSq <= bailoutSq) {
           const oldDR = derivR;
           const oldDI = derivI;
           const { value, dz, dc } = compiledFormula.evalWithDerivatives(zr, zi, cr, ci, formulaParams);
           derivR = dz[0] * oldDR - dz[1] * oldDI + dc[0];
           derivI = dz[0] * oldDI + dz[1] * oldDR + dc[1];
-          nextRe = value[0];
-          nextIm = value[1];
-        } else {
-          const value = compiledFormula.eval(zr, zi, cr, ci, formulaParams);
-          nextRe = value[0];
-          nextIm = value[1];
+          zr = value[0];
+          zi = value[1];
+          magSq = zr * zr + zi * zi;
+          if (wantTrackMag) trackMag();
+          iter++;
         }
-        zr = nextRe;
-        zi = nextIm;
-        magSq = zr * zr + zi * zi;
-        trackMag();
-        iter++;
+      } else {
+        while (iter < maxIter && magSq <= bailoutSq) {
+          compiledFormula.evalInto(zr, zi, cr, ci, evalScratch, formulaParams);
+          zr = evalScratch[0];
+          zi = evalScratch[1];
+          magSq = zr * zr + zi * zi;
+          if (wantTrackMag) trackMag();
+          iter++;
+        }
       }
     }
 
     iterBuf[idx] = iter;
-    trapMinBuf[idx] = Number.isFinite(minMag) ? minMag : 0;
-    trapMaxBuf[idx] = maxMag;
-    trapMeanBuf[idx] = magCount > 0 ? sumMag / magCount : 0;
+    if (wantTrackMag) {
+      trapMinBuf[idx] = Number.isFinite(minMag) ? minMag : 0;
+      trapMaxBuf[idx] = maxMag;
+      trapMeanBuf[idx] = magCount > 0 ? sumMag / magCount : 0;
+    }
     signBuf[idx] = zi >= 0 ? 1 : 0;
     if (rootBuf) {
       rootBuf[idx] = converged ? newtonRootIndex(zr, zi, cr, ci) : 255;
@@ -623,14 +768,15 @@ export function renderEscapeField(
     }
 
     if (iter < maxIter && Number.isFinite(zr) && Number.isFinite(zi)) {
-      angleBuf[idx] = ((Math.atan2(zi, zr) / (Math.PI * 2)) % 1 + 1) % 1;
+      const a = Math.atan2(zi, zr) * (1 / (Math.PI * 2));
+      angleBuf[idx] = a < 0 ? a + 1 : a;
     } else {
       angleBuf[idx] = 0;
     }
 
-    if (iter < maxIter && !converged && Number.isFinite(magSq) && magSq > 1) {
-      const derivMag = Math.hypot(derivR, derivI);
-      if (Number.isFinite(derivMag) && derivMag > 0) {
+    if (wantDist && iter < maxIter && !converged && magSq > 1 && Number.isFinite(magSq)) {
+      const derivMag = Math.sqrt(derivR * derivR + derivI * derivI);
+      if (derivMag > 0 && Number.isFinite(derivMag)) {
         const mag = Math.sqrt(magSq);
         distBuf[idx] = (mag * Math.log(mag)) / derivMag;
       } else {
@@ -642,7 +788,7 @@ export function renderEscapeField(
 
     if (iter >= maxIter) {
       muBuf[idx] = maxIter;
-    } else if (Number.isFinite(magSq) && magSq > 1) {
+    } else if (magSq > 1 && Number.isFinite(magSq)) {
       const logZn = Math.log(magSq) * 0.5;
       const nu = Math.log(Math.max(1e-12, logZn / logBailout)) / logDegree;
       muBuf[idx] = iter + 1 - nu;
@@ -758,6 +904,115 @@ export function renderEscapeField(
   };
 }
 
+const INV_255 = 1 / 255;
+
+function applyReliefPass(
+  data: Uint8ClampedArray,
+  field: EscapeField,
+  useDomainH: boolean,
+  strength = 2.6,
+  opacity = 1,
+): void {
+  const { width, height, maxIter, iter, mu, dist, domainMag } = field;
+  if (width < 3 || height < 3 || opacity <= 0) return;
+  const total = width * height;
+  const heights = new Float32Array(total);
+  if (useDomainH && domainMag) {
+    for (let i = 0; i < total; i++) {
+      const v = domainMag[i];
+      heights[i] = v < -6 ? -6 : v > 6 ? 6 : v;
+    }
+  } else {
+    for (let i = 0; i < total; i++) {
+      if (iter[i] >= maxIter) {
+        heights[i] = 0;
+      } else {
+        const d = dist[i];
+        if (d > 0 && d < Infinity) {
+          const lv = Math.log(d > 1e-7 ? d : 1e-7) * 0.42;
+          heights[i] = lv < -4 ? -4 : lv > 4 ? 4 : lv;
+        } else {
+          heights[i] = Math.log1p(mu[i] > 0 ? mu[i] : 0) * 1.4;
+        }
+      }
+    }
+  }
+
+  const lx = -0.479;
+  const ly = -0.559;
+  const lz = 0.678;
+  const hxLen = Math.sqrt(lx * lx + ly * ly + (lz + 1) * (lz + 1));
+  const hvx = lx / hxLen;
+  const hvy = ly / hxLen;
+  const hvz = (lz + 1) / hxLen;
+  const mix = opacity < 0 ? 0 : opacity > 1 ? 1 : opacity;
+  const inv = 1 - mix;
+  const halfStr = 0.5 * strength;
+
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    const rowUp = (y > 0 ? y - 1 : y) * width;
+    const rowDn = (y < height - 1 ? y + 1 : y) * width;
+    for (let x = 0; x < width; x++) {
+      const xL = x > 0 ? x - 1 : x;
+      const xR = x < width - 1 ? x + 1 : x;
+      const gx = (heights[row + xR] - heights[row + xL]) * halfStr;
+      const gy = (heights[rowDn + x] - heights[rowUp + x]) * halfStr;
+      const invLen = 1 / Math.sqrt(gx * gx + gy * gy + 1);
+      const nx = -gx * invLen;
+      const ny = -gy * invLen;
+      const nz = invLen;
+      const dDot = nx * lx + ny * ly + nz * lz;
+      const diff = dDot > 0 ? dDot : 0;
+      const sDot = nx * hvx + ny * hvy + nz * hvz;
+      let spec = 0;
+      if (sDot > 0) {
+        // Fast exact sDot^26 via repeated squaring (6 muls instead of Math.pow)
+        const s2 = sDot * sDot;
+        const s4 = s2 * s2;
+        const s8 = s4 * s4;
+        const s16 = s8 * s8;
+        spec = s16 * s8 * s2 * 92;
+      }
+      const shade = 0.44 + 0.72 * diff;
+      const off = (row + x) * 4;
+      const r0 = data[off];
+      const g0 = data[off + 1];
+      const b0 = data[off + 2];
+      let nr = r0 * shade + spec;
+      let ng = g0 * shade + spec;
+      let nb = b0 * shade + spec;
+      if (nr > 255) nr = 255;
+      if (ng > 255) ng = 255;
+      if (nb > 255) nb = 255;
+      if (mix === 1) {
+        data[off] = (nr + 0.5) | 0;
+        data[off + 1] = (ng + 0.5) | 0;
+        data[off + 2] = (nb + 0.5) | 0;
+      } else {
+        data[off] = (r0 * inv + nr * mix + 0.5) | 0;
+        data[off + 1] = (g0 * inv + ng * mix + 0.5) | 0;
+        data[off + 2] = (b0 * inv + nb * mix + 0.5) | 0;
+      }
+    }
+  }
+}
+
+export function createDefaultColorLayers(outcolorMode: OutcolorMode, interiorMode: InteriorMode, reliefShading: boolean): ColorLayer[] {
+  const layers: ColorLayer[] = [
+    { id: "base", mode: outcolorMode, enabled: true, opacity: 1, blend: "normal" },
+    { id: "trap", mode: "trap-min", enabled: false, opacity: 0.45, blend: "screen" },
+    { id: "dist", mode: "distance", enabled: false, opacity: 0.55, blend: "overlay" },
+  ];
+  if (interiorMode !== "flat") {
+    layers.push({ id: "interior", mode: `interior-${interiorMode}` as ColorLayer["mode"], enabled: true, opacity: 0.85, blend: "normal" });
+  } else {
+    layers.push({ id: "interior", mode: "interior-lyapunov", enabled: false, opacity: 0.85, blend: "normal" });
+  }
+  layers.push({ id: "relief", mode: "relief", enabled: reliefShading, opacity: 0.85, blend: "overlay" });
+  return layers;
+}
+
 export function colorizeEscapeField(
   field: EscapeField,
   paletteId: RenderParams["palette"],
@@ -765,13 +1020,163 @@ export function colorizeEscapeField(
   colorPhase = 0,
   interiorMode: InteriorMode = "flat",
   reliefShading = false,
+  layers?: ColorLayer[],
 ): ImageData {
   const { width, height, maxIter, iter, mu, trapMin, trapMax, trapMean, angle, dist, sign } = field;
   const total = width * height;
-  const data = new Uint8ClampedArray(total * 4);
   const lut = getLut(paletteId);
   const interior = getPalette(paletteId).interior;
   const phase = ((colorPhase % 1) + 1) % 1;
+
+  const activeLayers = layers?.filter((l) => l.enabled) ?? [];
+  if (activeLayers.length > 0) {
+    const out = new Uint8ClampedArray(total * 4);
+    for (let i = 0; i < total; i++) {
+      const off = i * 4;
+      out[off] = interior[0];
+      out[off + 1] = interior[1];
+      out[off + 2] = interior[2];
+      out[off + 3] = 255;
+    }
+
+    const domMagArr = field.domainMag;
+    const rootArr = field.root;
+    const lyapArr = field.lyapunov;
+    const curvArr = field.curvature;
+    const stripeArr = field.stripe;
+
+    const invLut = LUT_SIZE - 1;
+    const blendPixel = (base: number, top: number, blend: ColorLayerBlend, op: number, invOp: number): number => {
+      let blended: number;
+      if (blend === "screen") blended = base + top - base * top * INV_255;
+      else if (blend === "multiply") blended = base * top * INV_255;
+      else if (blend === "overlay") {
+        const b = base * INV_255;
+        const t = top * INV_255;
+        blended = (b < 0.5 ? 2 * b * t : 1 - 2 * (1 - b) * (1 - t)) * 255;
+      } else {
+        blended = top;
+      }
+      return (base * invOp + blended * op + 0.5) | 0;
+    };
+
+    for (let li = 0; li < activeLayers.length; li++) {
+      const layer = activeLayers[li];
+      const op = layer.opacity < 0 ? 0 : layer.opacity > 1 ? 1 : layer.opacity;
+      if (op <= 0) continue;
+      const invOp = 1 - op;
+      const blend = layer.blend;
+
+      if (layer.mode === "relief") {
+        applyReliefPass(out, field, outcolorMode === "domain" && !!domMagArr, 2.6, op);
+        continue;
+      }
+
+      if (layer.mode === "interior-lyapunov" || layer.mode === "interior-curvature" || layer.mode === "interior-stripe") {
+        const isLyap = layer.mode === "interior-lyapunov";
+        const isCurv = layer.mode === "interior-curvature";
+        const srcArr = isLyap ? lyapArr : isCurv ? curvArr : stripeArr;
+        if (!srcArr) continue;
+        const directNormal = blend === "normal" && op === 1;
+        for (let i = 0; i < total; i++) {
+          if (iter[i] < maxIter) continue;
+          const sv = srcArr[i];
+          let r: number;
+          let g: number;
+          let b: number;
+          if (isLyap) {
+            const raw = sv * 0.48 + 0.5 + phase;
+            const lIdx = (((raw - Math.floor(raw)) * invLut) | 0) * 3;
+            r = lut[lIdx] * 0.7; g = lut[lIdx + 1] * 0.7; b = lut[lIdx + 2] * 0.8;
+          } else if (isCurv) {
+            const raw = sv * 0.42 + phase;
+            const lIdx = (((raw - Math.floor(raw)) * invLut) | 0) * 3;
+            r = lut[lIdx] * 0.65; g = lut[lIdx + 1] * 0.65; b = lut[lIdx + 2] * 0.75;
+          } else {
+            const raw = sv * 0.85 + phase;
+            const lIdx = (((raw - Math.floor(raw)) * invLut) | 0) * 3;
+            const glow = 0.35 + 0.55 * sv;
+            r = lut[lIdx] * glow; g = lut[lIdx + 1] * glow; b = lut[lIdx + 2] * glow;
+          }
+          const off = i * 4;
+          if (directNormal) {
+            out[off] = (r + 0.5) | 0;
+            out[off + 1] = (g + 0.5) | 0;
+            out[off + 2] = (b + 0.5) | 0;
+          } else {
+            out[off] = blendPixel(out[off], r, blend, op, invOp);
+            out[off + 1] = blendPixel(out[off + 1], g, blend, op, invOp);
+            out[off + 2] = blendPixel(out[off + 2], b, blend, op, invOp);
+          }
+        }
+        continue;
+      }
+
+      // Standard color layer (escape/trap/distance/angle/domain/root-basin)
+      const layerImg = colorizeEscapeField(field, paletteId, layer.mode, colorPhase, "flat", false);
+      const src = layerImg.data;
+      const isTrap = layer.mode === "trap-min" || layer.mode === "trap-max" || layer.mode === "trap-mean";
+      const isDomain = layer.mode === "domain";
+      const isRootBasin = layer.mode === "root-basin";
+
+      // Fast path: opaque normal base layer copies directly via typed array blit
+      if (blend === "normal" && op === 1 && !(isRootBasin && rootArr)) {
+        out.set(src);
+        continue;
+      }
+
+      const skipInterior = !isTrap && !isDomain && blend !== "normal";
+      const checkRoot = isRootBasin && !!rootArr;
+
+      if (blend === "normal") {
+        for (let i = 0; i < total; i++) {
+          if (checkRoot && rootArr![i] > 2) continue;
+          const off = i * 4;
+          out[off] = (out[off] * invOp + src[off] * op + 0.5) | 0;
+          out[off + 1] = (out[off + 1] * invOp + src[off + 1] * op + 0.5) | 0;
+          out[off + 2] = (out[off + 2] * invOp + src[off + 2] * op + 0.5) | 0;
+        }
+      } else if (blend === "screen") {
+        for (let i = 0; i < total; i++) {
+          if ((skipInterior && iter[i] >= maxIter) || (checkRoot && rootArr![i] > 2)) continue;
+          const off = i * 4;
+          const r0 = out[off], g0 = out[off + 1], b0 = out[off + 2];
+          const sr = src[off], sg = src[off + 1], sb = src[off + 2];
+          out[off] = (r0 * invOp + (r0 + sr - r0 * sr * INV_255) * op + 0.5) | 0;
+          out[off + 1] = (g0 * invOp + (g0 + sg - g0 * sg * INV_255) * op + 0.5) | 0;
+          out[off + 2] = (b0 * invOp + (b0 + sb - b0 * sb * INV_255) * op + 0.5) | 0;
+        }
+      } else if (blend === "multiply") {
+        for (let i = 0; i < total; i++) {
+          if ((skipInterior && iter[i] >= maxIter) || (checkRoot && rootArr![i] > 2)) continue;
+          const off = i * 4;
+          const r0 = out[off], g0 = out[off + 1], b0 = out[off + 2];
+          out[off] = (r0 * invOp + r0 * src[off] * INV_255 * op + 0.5) | 0;
+          out[off + 1] = (g0 * invOp + g0 * src[off + 1] * INV_255 * op + 0.5) | 0;
+          out[off + 2] = (b0 * invOp + b0 * src[off + 2] * INV_255 * op + 0.5) | 0;
+        }
+      } else {
+        for (let i = 0; i < total; i++) {
+          if ((skipInterior && iter[i] >= maxIter) || (checkRoot && rootArr![i] > 2)) continue;
+          const off = i * 4;
+          const r0 = out[off], g0 = out[off + 1], b0 = out[off + 2];
+          const sr = src[off], sg = src[off + 1], sb = src[off + 2];
+          const br = r0 * INV_255, tr = sr * INV_255;
+          const bg = g0 * INV_255, tg = sg * INV_255;
+          const bb = b0 * INV_255, tb = sb * INV_255;
+          const or = (br < 0.5 ? 2 * br * tr : 1 - 2 * (1 - br) * (1 - tr)) * 255;
+          const og = (bg < 0.5 ? 2 * bg * tg : 1 - 2 * (1 - bg) * (1 - tg)) * 255;
+          const ob = (bb < 0.5 ? 2 * bb * tb : 1 - 2 * (1 - bb) * (1 - tb)) * 255;
+          out[off] = (r0 * invOp + or * op + 0.5) | 0;
+          out[off + 1] = (g0 * invOp + og * op + 0.5) | 0;
+          out[off + 2] = (b0 * invOp + ob * op + 0.5) | 0;
+        }
+      }
+    }
+    return new ImageData(out, width, height);
+  }
+
+  const data = new Uint8ClampedArray(total * 4);
 
   const trapValue = (i: number): number => {
     if (outcolorMode === "trap-max") return trapMax[i];
@@ -899,8 +1304,8 @@ export function colorizeEscapeField(
       val = Math.log1p(trapValue(i) * 12) * 0.36 + mu[i] * 0.008 + phase;
     }
 
-    const wrapped = ((val % 1) + 1) % 1;
-    const idx = Math.floor(wrapped * (LUT_SIZE - 1)) * 3;
+    const wrapped = val - Math.floor(val);
+    const idx = ((wrapped * (LUT_SIZE - 1)) | 0) * 3;
     data[offset] = lut[idx];
     data[offset + 1] = lut[idx + 1];
     data[offset + 2] = lut[idx + 2];
@@ -909,53 +1314,8 @@ export function colorizeEscapeField(
   }
 
   // Optional normal-map / 3D relief shading from potential, distance estimate, or domain magnitude
-  if (reliefShading && width >= 3 && height >= 3) {
-    const heights = new Float32Array(total);
-    const useDomainH = outcolorMode === "domain" && !!domMagArr;
-    for (let i = 0; i < total; i++) {
-      if (useDomainH && domMagArr) {
-        heights[i] = Math.max(-6, Math.min(6, domMagArr[i]));
-      } else if (iter[i] >= maxIter) {
-        heights[i] = 0;
-      } else if (dist[i] > 0 && Number.isFinite(dist[i])) {
-        heights[i] = Math.max(-4, Math.min(4, Math.log(Math.max(dist[i], 1e-7)) * 0.42));
-      } else {
-        heights[i] = Math.log1p(Math.max(0, mu[i])) * 1.4;
-      }
-    }
-
-    // Light direction normalize(-0.6, -0.7, 0.85) & Blinn-Phong half-vector with view (0, 0, 1)
-    const lx = -0.479;
-    const ly = -0.559;
-    const lz = 0.678;
-    const hxLen = Math.hypot(lx, ly, lz + 1);
-    const hvx = lx / hxLen;
-    const hvy = ly / hxLen;
-    const hvz = (lz + 1) / hxLen;
-    const strength = 2.6;
-
-    for (let y = 0; y < height; y++) {
-      const yUp = y > 0 ? y - 1 : y;
-      const yDn = y < height - 1 ? y + 1 : y;
-      for (let x = 0; x < width; x++) {
-        const xL = x > 0 ? x - 1 : x;
-        const xR = x < width - 1 ? x + 1 : x;
-        const gx = (heights[y * width + xR] - heights[y * width + xL]) * 0.5 * strength;
-        const gy = (heights[yDn * width + x] - heights[yUp * width + x]) * 0.5 * strength;
-        const nLen = Math.hypot(-gx, -gy, 1);
-        const nx = -gx / nLen;
-        const ny = -gy / nLen;
-        const nz = 1 / nLen;
-        const diff = Math.max(0, nx * lx + ny * ly + nz * lz);
-        const specDot = Math.max(0, nx * hvx + ny * hvy + nz * hvz);
-        const spec = Math.pow(specDot, 26) * 92;
-        const shade = 0.44 + 0.72 * diff;
-        const off = (y * width + x) * 4;
-        data[off] = Math.min(255, Math.round(data[off] * shade + spec));
-        data[off + 1] = Math.min(255, Math.round(data[off + 1] * shade + spec));
-        data[off + 2] = Math.min(255, Math.round(data[off + 2] * shade + spec));
-      }
-    }
+  if (reliefShading) {
+    applyReliefPass(data, field, outcolorMode === "domain" && !!domMagArr, 2.6, 1);
   }
 
   return new ImageData(data, width, height);
@@ -988,6 +1348,7 @@ export function renderSupersampledImageData(
       colorPhase,
       params.interiorMode ?? "flat",
       Boolean(params.reliefShading),
+      params.layers,
     );
   }
 
@@ -1008,11 +1369,13 @@ export function renderSupersampledImageData(
     colorPhase,
     params.interiorMode ?? "flat",
     Boolean(params.reliefShading),
+    params.layers,
   );
   const src = hiImg.data;
   const dst = new Uint8ClampedArray(safeW * safeH * 4);
   const samples = ss * ss;
 
+  const invSamples = 1 / samples;
   for (let y = 0; y < safeH; y++) {
     const baseY = y * ss;
     for (let x = 0; x < safeW; x++) {
@@ -1029,9 +1392,9 @@ export function renderSupersampledImageData(
         }
       }
       const dOff = (y * safeW + x) * 4;
-      dst[dOff] = Math.round(r / samples);
-      dst[dOff + 1] = Math.round(g / samples);
-      dst[dOff + 2] = Math.round(b / samples);
+      dst[dOff] = (r * invSamples + 0.5) | 0;
+      dst[dOff + 1] = (g * invSamples + 0.5) | 0;
+      dst[dOff + 2] = (b * invSamples + 0.5) | 0;
       dst[dOff + 3] = 255;
     }
   }

@@ -9,6 +9,7 @@ type HostWindow = Window & {
   workspaceEditorReady?: (id: string) => void;
   workspaceSelect?: (id: string) => void;
   workspaceNavigationChanged?: (id: string, view: ViewState) => void;
+  workspaceModeChanged?: (id: string, mode: "2d" | "3d" | "buddhabrot") => void;
 };
 type Cell = { element: HTMLElement; frame: HTMLIFrameElement; linked: HTMLInputElement };
 type Rect = { x: number; y: number; w: number; h: number };
@@ -33,11 +34,16 @@ let selected = "view-1";
 let sequence = 1;
 let propagating = false;
 const cells = new Map<string, Cell>();
+const cellModes = new Map<string, "2d" | "3d" | "buddhabrot">();
 const dividers = new Map<string, HTMLElement>();
 const host = window as HostWindow;
 
 function editor(id: string): EditorApi | undefined {
   return (cells.get(id)?.frame.contentWindow as EditorWindow | null)?.workspaceEditor;
+}
+function syncShellMode(): void {
+  const activeMode = cellModes.get(selected) ?? "2d";
+  app.classList.toggle("studio-shell-active", activeMode !== "2d");
 }
 function select(id: string): void {
   if (!cells.has(id)) return;
@@ -46,6 +52,7 @@ function select(id: string): void {
   heading.textContent = `Selected view ${id.replace("view-", "")}`;
   const api = editor(id);
   inspectorSlot.replaceChildren(...(api ? [api.inspector] : []));
+  syncShellMode();
 }
 function button(text: string, title: string, onClick: () => void): HTMLButtonElement {
   const b = document.createElement("button"); b.type = "button"; b.textContent = text; b.title = title; b.setAttribute("aria-label", title);
@@ -79,7 +86,7 @@ function close(id: string): void {
   const neighbor = neighborAfterClose(tree, id);
   tree = closeArea(tree, id);
   if (selected === id) { inspectorSlot.replaceChildren(); selected = neighbor ?? areas(tree)[0].id; }
-  cells.get(id)?.element.remove(); cells.delete(id);
+  cells.get(id)?.element.remove(); cells.delete(id); cellModes.delete(id);
   select(selected); layout();
 }
 function position(el: HTMLElement, r: Rect): void {
@@ -138,5 +145,9 @@ host.workspaceNavigationChanged = (id, view) => {
   propagating = true;
   try { for (const [otherId, cell] of cells) if (otherId !== id && cell.linked.checked) editor(otherId)?.setView(view); }
   finally { propagating = false; }
+};
+host.workspaceModeChanged = (id, mode) => {
+  cellModes.set(id, mode);
+  if (id === selected) syncShellMode();
 };
 makeCell(selected, window.location.hash); select(selected); layout();

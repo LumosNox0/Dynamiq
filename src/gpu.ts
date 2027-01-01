@@ -23,6 +23,7 @@ export function supportsGpu(p: RenderParams): boolean {
     ["smooth", "bands", "binary"].includes(p.outcolorMode) &&
     (!p.interiorMode || p.interiorMode === "flat") &&
     !p.reliefShading &&
+    !(p.layers && p.layers.some((l) => l.enabled)) &&
     (p.supersample ?? 1) <= 1 &&
     p.maxIter >= 1 && p.maxIter <= 2048 &&
     p.view.scale >= Math.max(1e-13, Math.max(Math.abs(p.view.centerRe), Math.abs(p.view.centerIm)) * 1e-13) &&
@@ -136,7 +137,7 @@ void main() {
   float mag = zx.x * zx.x + zy.x * zy.x;
   int it = 0;
   for (int k = 0; k < 2048; k++) {
-    if (it >= maxIter || mag > bailSq || isnan(mag)) break;
+    if (it >= maxIter || !(mag <= bailSq)) break;
     step_ds(presetId, zx, zy, cx, cy);
     mag = zx.x * zx.x + zy.x * zy.x;
     it++;
@@ -172,7 +173,7 @@ void main() {
   float mag = zx.x * zx.x + zy.x * zy.x;
   int it = 0;
   for (int k = 0; k < 2048; k++) {
-    if (it >= maxIter || mag > bailSq || isnan(mag)) break;
+    if (it >= maxIter || !(mag <= bailSq)) break;
     step_ds(presetId, zx, zy, cx, cy);
     mag = zx.x * zx.x + zy.x * zy.x;
     it++;
@@ -436,7 +437,8 @@ export function renderGpuToCanvas(
   if (!res) return false;
   const { gl, canvas, colorProgram, colorLocs } = res;
   try {
-    if (canvas.width !== width || canvas.height !== height) {
+    const resized = canvas.width !== width || canvas.height !== height;
+    if (resized) {
       canvas.width = width;
       canvas.height = height;
     }
@@ -456,7 +458,8 @@ export function renderGpuToCanvas(
     gl.bindTexture(gl.TEXTURE_2D, res.paletteTex);
     gl.uniform1i(colorLocs.paletteTex, 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
-    if (gl.getError() !== gl.NO_ERROR) return false;
+    // Avoid synchronous gl.getError() pipeline stalls on every interactive pan/zoom frame
+    if (resized && gl.getError() !== gl.NO_ERROR) return false;
     targetCtx.imageSmoothingEnabled = true;
     targetCtx.clearRect(0, 0, targetWidth, targetHeight);
     targetCtx.drawImage(canvas, 0, 0, targetWidth, targetHeight);

@@ -23,6 +23,23 @@ export type OutcolorMode =
 
 export type InteriorMode = "flat" | "lyapunov" | "curvature" | "stripe";
 
+export type ColorLayerBlend = "normal" | "screen" | "multiply" | "overlay";
+
+export type ColorLayerMode =
+  | OutcolorMode
+  | "interior-lyapunov"
+  | "interior-curvature"
+  | "interior-stripe"
+  | "relief";
+
+export interface ColorLayer {
+  id: string;
+  mode: ColorLayerMode;
+  enabled: boolean;
+  opacity: number; // 0..1
+  blend: ColorLayerBlend;
+}
+
 export type SupersampleLevel = 1 | 2 | 4;
 
 export type NavMode = "pan" | "zoom";
@@ -53,6 +70,7 @@ export interface RenderParams {
   outcolorMode: OutcolorMode;
   interiorMode?: InteriorMode;
   reliefShading?: boolean;
+  layers?: ColorLayer[];
   supersample?: SupersampleLevel;
   paramP?: number;
   paramA?: number;
@@ -810,6 +828,7 @@ export interface SavedView {
   outcolorMode: OutcolorMode;
   interiorMode?: InteriorMode;
   reliefShading?: boolean;
+  layers?: ColorLayer[];
   supersample?: SupersampleLevel;
   paramP?: number;
   paramA?: number;

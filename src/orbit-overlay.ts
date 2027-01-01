@@ -3,6 +3,7 @@ import type { ComplexPoint, OrbitResult } from "./types";
 
 export interface OrbitOverlayOptions {
   orbit: OrbitResult | null;
+  secondaryOrbit?: OrbitResult | null;
   ctx: CanvasRenderingContext2D;
   isPrimaryCanvas: boolean;
   width: number;
@@ -13,23 +14,22 @@ export interface OrbitOverlayOptions {
   complexToScreen: (pt: ComplexPoint) => [number, number];
 }
 
-export function renderOrbitOverlay(opts: OrbitOverlayOptions): void {
-  const { orbit, ctx, isPrimaryCanvas, width, height, dpr, scaleDpr, selectedPoint, complexToScreen } = opts;
-  ctx.save();
-  if (scaleDpr) {
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  }
-  if (isPrimaryCanvas) {
-    ctx.clearRect(0, 0, width, height);
-  }
-  if (!orbit || orbit.points.length === 0) {
-    ctx.restore();
-    return;
-  }
-
+function strokeOrbitPath(
+  orbit: OrbitResult,
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  complexToScreen: (pt: ComplexPoint) => [number, number],
+  glowColor: string,
+  lineColor: string,
+  nodeColor: string,
+  dashed = false,
+): void {
   const pts = orbit.points;
+  ctx.save();
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
+  if (dashed && typeof ctx.setLineDash === "function") ctx.setLineDash([5, 4]);
 
   ctx.beginPath();
   for (let i = 1; i < pts.length; i++) {
@@ -43,13 +43,14 @@ export function renderOrbitOverlay(opts: OrbitOverlayOptions): void {
     ctx.moveTo(segment[0], segment[1]);
     ctx.lineTo(segment[2], segment[3]);
   }
-  ctx.strokeStyle = "rgba(56, 189, 248, 0.25)";
+  ctx.strokeStyle = glowColor;
   ctx.lineWidth = 4;
   ctx.stroke();
 
-  ctx.strokeStyle = "rgba(248, 250, 252, 0.85)";
-  ctx.lineWidth = 1.25;
+  ctx.strokeStyle = lineColor;
+  ctx.lineWidth = dashed ? 1.5 : 1.25;
   ctx.stroke();
+  if (typeof ctx.setLineDash === "function") ctx.setLineDash([]);
 
   let visibleNodes = 0;
   for (let i = 1; i < pts.length && visibleNodes < 48; i++) {
@@ -60,11 +61,64 @@ export function renderOrbitOverlay(opts: OrbitOverlayOptions): void {
     visibleNodes++;
     ctx.beginPath();
     ctx.arc(sx, sy, i === pts.length - 1 ? 4 : 2.3, 0, Math.PI * 2);
-    ctx.fillStyle = orbit.escaped ? "#fbbf24" : "#38bdf8";
+    ctx.fillStyle = nodeColor;
     ctx.fill();
   }
+  ctx.restore();
+}
 
-  const start = pts[0];
+export function renderOrbitOverlay(opts: OrbitOverlayOptions): void {
+  const {
+    orbit,
+    secondaryOrbit,
+    ctx,
+    isPrimaryCanvas,
+    width,
+    height,
+    dpr,
+    scaleDpr,
+    selectedPoint,
+    complexToScreen,
+  } = opts;
+  ctx.save();
+  if (scaleDpr) {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  if (isPrimaryCanvas) {
+    ctx.clearRect(0, 0, width, height);
+  }
+  if (!orbit || orbit.points.length === 0) {
+    ctx.restore();
+    return;
+  }
+
+  strokeOrbitPath(
+    orbit,
+    ctx,
+    width,
+    height,
+    complexToScreen,
+    "rgba(56, 189, 248, 0.25)",
+    "rgba(248, 250, 252, 0.85)",
+    orbit.escaped ? "#fbbf24" : "#38bdf8",
+    false,
+  );
+
+  if (secondaryOrbit && secondaryOrbit.points.length > 0) {
+    strokeOrbitPath(
+      secondaryOrbit,
+      ctx,
+      width,
+      height,
+      complexToScreen,
+      "rgba(244, 114, 182, 0.28)",
+      "rgba(244, 114, 182, 0.92)",
+      secondaryOrbit.escaped ? "#fb7185" : "#f472b6",
+      true,
+    );
+  }
+
+  const start = orbit.points[0];
   if (Number.isFinite(start.re) && Number.isFinite(start.im)) {
     const [x0, y0] = complexToScreen(start);
     if (x0 >= 0 && x0 <= width && y0 >= 0 && y0 <= height) {

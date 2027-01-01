@@ -20,4 +20,7 @@
 #app.workspace-shell { grid-template-rows: minmax(0, 1fr); }
 #app.workspace-shell.controls-collapsed { grid-template-columns: minmax(0, 1fr) 0; }
 .workspace-shell.controls-collapsed .workspace-inspector { visibility: hidden; }
+#app.workspace-shell.studio-shell-active { grid-template-columns: minmax(0, 1fr) 0; }
+.workspace-shell.studio-shell-active .workspace-inspector { visibility: hidden; }
+.workspace-shell.studio-shell-active .workspace-controls-toggle { display: none; }
 .workspace-controls-toggle { position: absolute; z-index: 5; right: 8px; bottom: 8px; padding: 5px 9px; border: 1px solid var(--border-strong); border-radius: 5px; color: var(--text); background: var(--surface-raised); cursor: pointer; }

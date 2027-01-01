@@ -16,8 +16,8 @@ export interface DeepView {
 // Bound input and worker resource usage; computations use configurable decimal
 // precision rather than a fixed machine float. This is not an error bound.
 export const MAX_DEEP_DIGITS = 100_000;
-export const MAX_DEEP_WIDTH = 960;
-export const MAX_DEEP_HEIGHT = 640;
+export const MAX_DEEP_WIDTH = 3840;
+export const MAX_DEEP_HEIGHT = 2560;
 
 const VALID_PRESETS = new Set<DeepPreset>(["mandelbrot", "julia", "multibrot3", "burning_ship"]);
 const literal = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d{1,6})?$/i;
@@ -44,8 +44,8 @@ export function normalizeDeepView(view: DeepView): DeepView {
   const scale = decimal(view.scale);
   if (re.abs().gt(100) || im.abs().gt(100)) throw new Error("Centers must be between -100 and 100.");
   if (scale.lte(0) || scale.gt(10)) throw new Error("Scale must be positive and no larger than 10.");
-  if (!Number.isInteger(view.maxIter) || view.maxIter < 16 || view.maxIter > 2000) {
-    throw new Error("Iterations must be 16–2000.");
+  if (!Number.isInteger(view.maxIter) || view.maxIter < 16 || view.maxIter > 10000) {
+    throw new Error("Iterations must be 16–10000.");
   }
   if (!Number.isInteger(view.digits) || view.digits < 32 || view.digits > MAX_DEEP_DIGITS) {
     throw new Error(`Precision must be 32–${MAX_DEEP_DIGITS} decimal digits.`);
@@ -230,12 +230,15 @@ function fxGt(am: number, ae: number, bm: number, be: number): boolean {
   return am > bm;
 }
 
+const POW2_TABLE = new Float64Array(2049);
+for (let i = 0; i <= 2048; i++) POW2_TABLE[i] = Math.pow(2, i - 1024);
+
 function fxToNumber(m: number, e: number): number {
   if (m === 0) return 0;
   if (e > 1020) return m > 0 ? Infinity : -Infinity;
   if (e < -1070) return 0;
-  if (e < -1020) return m * Math.pow(2, -1020) * Math.pow(2, e + 1020);
-  return m * Math.pow(2, e);
+  if (e < -1020) return m * POW2_TABLE[4] * POW2_TABLE[e + 2044];
+  return m * POW2_TABLE[e + 1024];
 }
 
 const LOG2_10 = Math.log2(10);
@@ -480,23 +483,37 @@ export function renderDeepFractal(
           } else {
             // Zhuoran single-reference rebasing: if |z| < |delta| or we reached the last
             // stored reference iterate (Z_{refLen-1} escaped), reset refIdx = 0 & delta = z.
-            fxMul(zrm, zre, zrm, zre);
-            const zR2m = _m, zR2e = _e;
-            fxMul(zim, zie, zim, zie);
-            fxAdd(zR2m, zR2e, _m, _e);
-            const zMag2m = _m, zMag2e = _e;
+            if (refIdx > 0) {
+              if (refIdx >= refLen - 1) {
+                drM = zrm; drE = zre;
+                diM = zim; diE = zie;
+                refIdx = 0;
+                pixelRebased = true;
+              } else if (drM !== 0 || diM !== 0) {
+                // Fast exact exponent guard: normalized mantissas satisfy |m| in [0.5, 1),
+                // so zMaxE > dMaxE + 2 strictly guarantees |z| > |delta| without 4 fxMuls!
+                const zMaxE = zrm !== 0 ? (zim !== 0 ? (zre > zie ? zre : zie) : zre) : (zim !== 0 ? zie : -0x3fffffff);
+                const dMaxE = drM !== 0 ? (diM !== 0 ? (drE > diE ? drE : diE) : drE) : diE;
+                if (zMaxE <= dMaxE + 2) {
+                  fxMul(zrm, zre, zrm, zre);
+                  const zR2m = _m, zR2e = _e;
+                  fxMul(zim, zie, zim, zie);
+                  fxAdd(zR2m, zR2e, _m, _e);
+                  const zMag2m = _m, zMag2e = _e;
 
-            fxMul(drM, drE, drM, drE);
-            const dR2m = _m, dR2e = _e;
-            fxMul(diM, diE, diM, diE);
-            fxAdd(dR2m, dR2e, _m, _e);
-            const dMag2m = _m, dMag2e = _e;
+                  fxMul(drM, drE, drM, drE);
+                  const dR2m = _m, dR2e = _e;
+                  fxMul(diM, diE, diM, diE);
+                  fxAdd(dR2m, dR2e, _m, _e);
 
-            if (refIdx > 0 && (refIdx >= refLen - 1 || fxGt(dMag2m, dMag2e, zMag2m, zMag2e))) {
-              drM = zrm; drE = zre;
-              diM = zim; diE = zie;
-              refIdx = 0;
-              pixelRebased = true;
+                  if (fxGt(_m, _e, zMag2m, zMag2e)) {
+                    drM = zrm; drE = zre;
+                    diM = zim; diE = zie;
+                    refIdx = 0;
+                    pixelRebased = true;
+                  }
+                }
+              }
             }
           }
 

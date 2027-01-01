@@ -10,6 +10,7 @@ import {
   type DeepPreset,
   type DeepView,
 } from "./deep-math";
+import { canvasToRecipePngBlob, triggerBlobDownload } from "./png-recipe";
 import type { OutcolorMode, PaletteId } from "./types";
 
 const STORAGE_KEY = "dynamiq.deepViews.v1";
@@ -27,7 +28,7 @@ export function setupDeepZoom(
   initialHash: string,
   currentView: () => { re: number; im: number; scale: number; preset?: string; juliaRe?: number; juliaIm?: number },
   getColorConfig?: () => DeepColorConfig,
-): void {
+): { openDeepView: (deepView: DeepView) => void } {
   const get = <T extends HTMLElement>(id: string): T => {
     const element = document.getElementById(id);
     if (!element) throw new Error(`Missing #${id}`);
@@ -292,7 +293,7 @@ export function setupDeepZoom(
     }
   };
 
-  const exportDeepPng = () => {
+  const exportDeepPng = async () => {
     if (!lastField) {
       status.textContent = "Render a deep view before exporting PNG.";
       return;
@@ -308,11 +309,18 @@ export function setupDeepZoom(
     outCtx.imageSmoothingEnabled = true;
     paintDeepField(fv, width, height, field);
     outCtx.drawImage(canvas, 0, 0, outCanvas.width, outCanvas.height);
-    const link = document.createElement("a");
-    link.download = `dynamiq-deep-${fv.preset ?? "mandelbrot"}-${outCanvas.width}x${outCanvas.height}.png`;
-    link.href = outCanvas.toDataURL("image/png");
-    link.click();
-    status.textContent = `Exported ${outCanvas.width}×${outCanvas.height} PNG.`;
+    const filename = `dynamiq-deep-${fv.preset ?? "mandelbrot"}-${outCanvas.width}x${outCanvas.height}.png`;
+    try {
+      const blob = await canvasToRecipePngBlob(outCanvas, { version: 1, deepView: fv });
+      triggerBlobDownload(blob, filename);
+      status.textContent = `Exported ${outCanvas.width}×${outCanvas.height} PNG with embedded recipe.`;
+    } catch {
+      const link = document.createElement("a");
+      link.download = filename;
+      link.href = outCanvas.toDataURL("image/png");
+      link.click();
+      status.textContent = `Exported ${outCanvas.width}×${outCanvas.height} PNG.`;
+    }
   };
 
   const updateList = () => {
@@ -393,7 +401,7 @@ export function setupDeepZoom(
   resolutionSelect?.addEventListener("change", () => {
     if (view && dialog.open) renderFields();
   });
-  exportBtn?.addEventListener("click", exportDeepPng);
+  exportBtn?.addEventListener("click", () => void exportDeepPng());
   get<HTMLButtonElement>("deep-render").addEventListener("click", renderFields);
   get<HTMLButtonElement>("deep-cancel").addEventListener("click", () => {
     stop(true);
@@ -525,4 +533,13 @@ export function setupDeepZoom(
   } catch {
     status.textContent = "The deep-view link is invalid.";
   }
+
+  return {
+    openDeepView: (deepView: DeepView) => {
+      view = normalizeDeepView(deepView);
+      showView(view);
+      if (!dialog.open) dialog.showModal();
+      render(view);
+    },
+  };
 }

@@ -1,0 +1,21 @@
+Dynamiq Keyboard Shortcuts
+==========================
+
+Modes
+  1            Switch to 2D Complex Plane
+  2            Switch to 3D Surface Studio
+  3            Switch to Buddhabrot / Nebulabrot Studio
+
+2D Navigation & Tools
+  + / -        Zoom in / Zoom out
+  R            Reset current view
+  O            Toggle Orbit Overlay (click to pin/unpin)
+  S            Toggle Orbit Sonification (Web Audio)
+  F            Flip imaginary axis
+  Space        Toggle Autopilot zoom
+  Scroll       Zoom toward cursor
+  Drag         Pan viewport (or hold-zoom in XaoS Zoom mode)
+  Double-click Zoom in (or reset camera in 3D / reset view in Buddhabrot)
+
+Dialogs & Menus
+  Esc          Close open Export menu or modal dialog

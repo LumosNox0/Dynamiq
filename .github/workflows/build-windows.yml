@@ -48,6 +48,9 @@ jobs:
             npm install
           }
 
+      - name: Test frontend & mesh exporters
+        run: npm test
+
       - name: Test Rust backend
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib
 
@@ -60,7 +63,7 @@ jobs:
           # branch pushes, PRs, and manual runs still upload workflow artifacts.
           tagName: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
           releaseName: 'Dynamiq v__VERSION__'
-          releaseBody: 'Windows installer builds for Dynamiq.'
+          releaseBody: 'Windows NSIS (.exe) and MSI (.msi) installers for Dynamiq — featuring 2D Complex Plane, 3D Surface Studio (OBJ/STL/GLB/glTF/PLY/DAE export), Buddhabrot/Nebulabrot Studio, high-precision Deep Zoom, and bundled LICENSE/README/SHORTCUTS guides.'
           releaseDraft: true
           prerelease: false
           uploadUpdaterJson: false
